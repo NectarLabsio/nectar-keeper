@@ -1,4 +1,7 @@
-// Command basic runs a minimal Nectar keeper that fills Blend liquidations.
+// Command basic runs a minimal Nectar keeper against a Blend pool. With the
+// current SDK the bundled Blend adapter DETECTS and values liquidations but
+// does not execute fills (Execute is a stub — see adapters/blend); use the
+// reference keeper for live filling.
 //
 // Configure via environment (KEEPER_SECRET, REGISTRY_CONTRACT, VAULT_CONTRACT,
 // BLEND_POOL, USDC_CONTRACT) then:

@@ -321,11 +321,13 @@ func TestSubmitPayload_BlendABITypes(t *testing.T) {
 	}
 }
 
-// The retry tests below exercise the policy that wraps fillAuctionRequest and
-// CreateAuction. They use soroban.RetryWith so we can simulate transient and
-// deterministic failures without spinning a live RPC.
+// The retry tests below exercise the SDK's shared retry policy
+// (soroban.RetryWith) with simulated transient and deterministic failures —
+// no live RPC. (They previously carried FillAuction names; the standalone
+// fill entry points were deleted as wrong-as-implemented, see the NOTE in
+// auction.go.)
 
-func TestFillAuction_RetriesOnSequenceError(t *testing.T) {
+func TestSubmitRetry_RetriesOnSequenceError(t *testing.T) {
 	attempts := 0
 	err := soroban.RetryWith(fastRetry(), func() error {
 		attempts++
@@ -342,7 +344,7 @@ func TestFillAuction_RetriesOnSequenceError(t *testing.T) {
 	}
 }
 
-func TestFillAuction_DoesNotRetryAlreadyFilled(t *testing.T) {
+func TestSubmitRetry_DoesNotRetryAlreadyFilled(t *testing.T) {
 	attempts := 0
 	err := soroban.RetryWith(fastRetry(), func() error {
 		attempts++
@@ -356,7 +358,7 @@ func TestFillAuction_DoesNotRetryAlreadyFilled(t *testing.T) {
 	}
 }
 
-func TestFillAuction_RetriesOnResourceExhaust(t *testing.T) {
+func TestSubmitRetry_RetriesOnResourceExhaust(t *testing.T) {
 	attempts := 0
 	err := soroban.RetryWith(fastRetry(), func() error {
 		attempts++

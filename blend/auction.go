@@ -7,7 +7,6 @@ import (
 	"math/big"
 	"strings"
 
-	"github.com/stellar/go/keypair"
 	"github.com/stellar/go/xdr"
 
 	"github.com/Nectar-Network/keeper-sdk/soroban"
@@ -73,26 +72,27 @@ type Auction struct {
 
 var ErrAlreadyFilled = errors.New("auction already filled by another keeper")
 
-// CreateAuction calls new_liquidation_auction on the Blend pool. This only
-// applies to user-liquidation auctions; interest and bad-debt auctions are
-// triggered by the pool's internal accounting (no creation entry-point).
-func CreateAuction(rpc *soroban.Client, horizonURL string, kp *keypair.Full, passphrase, poolAddr, user string, pct int) error {
-	userVal, err := soroban.ScvAddress(user)
-	if err != nil {
-		return err
-	}
-	pctVal := soroban.ScvU64(uint64(pct) * 1e7)
-
-	_, err = rpc.InvokeWithRetry(horizonURL, kp, passphrase, poolAddr, "new_liquidation_auction",
-		soroban.DefaultRetry(), userVal, pctVal)
-	if err != nil {
-		if isAuctionExists(err.Error()) {
-			return nil
-		}
-		return fmt.Errorf("new_liquidation_auction: %w", err)
-	}
-	return nil
-}
+// NOTE: CreateAuction and the standalone fill entry points (FillAuction /
+// FillUserLiquidationAuction / FillBadDebtAuction / FillInterestAuction /
+// FillByType) were DELETED as wrong-as-implemented against Blend v2
+// (verified from blend-contracts-v2 @ ba22b48 — see the reference keeper's
+// docs/FACTS.md):
+//   - CreateAuction called `new_liquidation_auction`, which does not exist in
+//     v2 (the entry point is `new_auction(auction_type, user, bid, lot,
+//     percent)` with percent a whole number 1..=100 chosen to land the
+//     post-liquidation health factor in [1.03, 1.15] — a fixed percent
+//     reverts on most positions).
+//   - The fills submitted `amount: i128(0)`, but for request types 6/7/8 the
+//     amount is a fill PERCENT 1..=100 and 0 panics BadRequest.
+//   - A bare fill is unsafe even when encoded correctly: user-liquidation and
+//     bad-debt fills move NO tokens — the filler assumes dToken debt — so the
+//     fill must atomically repay (and unwind) in ONE health-checked submit;
+//     an interest fill requires pre-held, pre-approved backstop LP tokens.
+// The verified implementations live in the reference keeper
+// (github.com/Nectar-Network/nectar, keeper/blend): FillAndUnwind for user
+// liquidations, FillBadDebtAndRepay / FillBadDebtFree for bad debt; interest
+// auctions are detection-only (deferred). This SDK currently provides auction
+// DETECTION and valuation; a safe fill API will be ported, not improvised.
 
 // GetAuctionByType fetches an auction of the given kind for the user/address.
 // Returns (nil, nil) when no such auction exists (clean miss).
@@ -150,76 +150,6 @@ func DetectAuctions(rpc *soroban.Client, passphrase, poolAddr, user string) ([]*
 	return out, nil
 }
 
-// fillAuctionRequest builds the Soroban submit() arguments and invokes the
-// pool. addr/from/spender are all the keeper. The request map is the same
-// shape across all three fill paths — only the request_type constant changes.
-func fillAuctionRequest(rpc *soroban.Client, horizonURL string, kp *keypair.Full, passphrase, poolAddr, user string, kind AuctionType) error {
-	fromVal, err := soroban.ScvAddress(kp.Address())
-	if err != nil {
-		return err
-	}
-	userVal, err := soroban.ScvAddress(user)
-	if err != nil {
-		return err
-	}
-
-	// Blend's Request struct: request_type:u32, address:Address, amount:i128.
-	// Wrong scalar types make the pool reject the submit even when the keys
-	// look right — see contracts/blend Request derive.
-	reqTypeVal := soroban.ScvU32(kind.requestType())
-	zeroAmt := soroban.ScvI128(0)
-
-	// Keys MUST be in sorted lexicographic order for Soroban Map<Symbol, Val>.
-	reqMap := xdr.ScMap{
-		{Key: soroban.ScvSymbol("address"), Val: userVal},
-		{Key: soroban.ScvSymbol("amount"), Val: zeroAmt},
-		{Key: soroban.ScvSymbol("request_type"), Val: reqTypeVal},
-	}
-	reqMapPtr := &reqMap
-	reqVec := xdr.ScVec{{Type: xdr.ScValTypeScvMap, Map: &reqMapPtr}}
-	reqVecPtr := &reqVec
-	requestsVal := xdr.ScVal{Type: xdr.ScValTypeScvVec, Vec: &reqVecPtr}
-
-	_, err = rpc.InvokeWithRetry(horizonURL, kp, passphrase, poolAddr, "submit",
-		soroban.DefaultRetry(),
-		fromVal, fromVal, fromVal, requestsVal)
-	if err != nil {
-		if isAlreadyFilled(err.Error()) {
-			return ErrAlreadyFilled
-		}
-		return fmt.Errorf("fill %s auction: %w", kind, err)
-	}
-	return nil
-}
-
-// FillAuction fills a user-liquidation auction (request_type 6).
-// Backward-compat alias for FillUserLiquidationAuction.
-func FillAuction(rpc *soroban.Client, horizonURL string, kp *keypair.Full, passphrase, poolAddr, user string) error {
-	return fillAuctionRequest(rpc, horizonURL, kp, passphrase, poolAddr, user, AuctionUserLiquidation)
-}
-
-// FillUserLiquidationAuction fills a user-liquidation auction (request_type 6).
-func FillUserLiquidationAuction(rpc *soroban.Client, horizonURL string, kp *keypair.Full, passphrase, poolAddr, user string) error {
-	return fillAuctionRequest(rpc, horizonURL, kp, passphrase, poolAddr, user, AuctionUserLiquidation)
-}
-
-// FillBadDebtAuction fills a bad-debt auction (request_type 7). The bidder
-// takes on socialized bad debt in exchange for the lot of bToken collateral.
-func FillBadDebtAuction(rpc *soroban.Client, horizonURL string, kp *keypair.Full, passphrase, poolAddr, addr string) error {
-	return fillAuctionRequest(rpc, horizonURL, kp, passphrase, poolAddr, addr, AuctionBadDebt)
-}
-
-// FillInterestAuction fills an interest auction (request_type 8). The bidder
-// pays BLND in exchange for accumulated backstop interest.
-func FillInterestAuction(rpc *soroban.Client, horizonURL string, kp *keypair.Full, passphrase, poolAddr, addr string) error {
-	return fillAuctionRequest(rpc, horizonURL, kp, passphrase, poolAddr, addr, AuctionInterest)
-}
-
-// FillByType dispatches to the right Fill* function based on the auction kind.
-func FillByType(rpc *soroban.Client, horizonURL string, kp *keypair.Full, passphrase, poolAddr, addr string, kind AuctionType) error {
-	return fillAuctionRequest(rpc, horizonURL, kp, passphrase, poolAddr, addr, kind)
-}
-
 // AuctionPhase describes which scaling phase a Blend Dutch auction is in.
 type AuctionPhase int
 
@@ -248,10 +178,11 @@ func PhaseAt(elapsed int64) (AuctionPhase, float64, float64) {
 
 // Profitability computes lot_value/bid_cost for a Blend Dutch auction at
 // currentBlock. The auction follows Blend v2's two-phase Dutch model: the
-// "fair price" point is at elapsed=200 where both legs are at 100 %. Profit
-// math is identical across the three auction kinds — the only difference is
-// what the lot/bid maps contain (collateral vs. backstop interest vs. bad
-// debt), which the caller has already populated by the time this runs.
+// "fair price" point is at elapsed=200 where both legs are at 100 %. The
+// formula shape is shared, but it only prices POOL-RESERVE legs: a bad-debt
+// auction's lot and an interest auction's bid are the backstop LP token
+// (never a pool reserve), so this reports 0 for those kinds — deliberately
+// never a green light for an auction whose LP leg it cannot value.
 //
 // Pricing: with oracle prices loaded, legs are valued in USD. On a fully
 // unpriced pool (no oracle) every asset is valued at parity, i.e. a pure
@@ -378,23 +309,6 @@ func isNotFound(s string) bool {
 		return code == blendErrAuctionNotFound
 	}
 	return contains(s, "AuctionNotFound") || contains(s, "NotFound")
-}
-
-// isAlreadyFilled reports that the auction is no longer fillable. At fill time a
-// missing auction (code #4) means another keeper consumed it first — the safe
-// "lost the race" outcome, where drawn capital is returned unspent. It shares
-// code #4 with isNotFound by design; the two differ only in call-site intent.
-func isAlreadyFilled(s string) bool {
-	if code, ok := soroban.ParseContractCode(s); ok {
-		return code == blendErrAuctionNotFound
-	}
-	return contains(s, "AuctionNotFound") || contains(s, "AlreadyFilled")
-}
-func isAuctionExists(s string) bool {
-	if code, ok := soroban.ParseContractCode(s); ok {
-		return code == blendErrAuctionExists
-	}
-	return contains(s, "AuctionExists")
 }
 
 func contains(s, sub string) bool { return strings.Contains(s, sub) }

@@ -107,8 +107,10 @@ var _ adapters.ProtocolAdapter = (*Adapter)(nil) // compile-time check
 
 ## Reference
 
-- [`adapters/blend`](../adapters/blend/adapter.go) — draws capital, fills a Blend
-  auction, swaps collateral to USDC, returns real proceeds.
+- [`adapters/blend`](../adapters/blend/adapter.go) — scans a Blend pool and
+  emits liquidation tasks with detection and valuation; `Execute` is a stub in
+  this SDK version (the verified atomic fill pipeline lives in the reference
+  keeper and is being ported — see the NOTE in `blend/auction.go`).
 - [`examples/custom`](../examples/custom/main.go) — a minimal custom adapter.
 
 ## Testing

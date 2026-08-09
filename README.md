@@ -3,9 +3,18 @@
 A small Go framework for building **Soroban liquidation / automation keepers** on
 Stellar. Implement the `ProtocolAdapter` interface (or use the bundled Blend
 adapter), register it, and call `Run` — the keeper polls each adapter for
-actionable tasks every cycle and executes them with shared vault capital. It is
-the same engine that powers [Nectar Network](https://nectarnetwork.fun)'s pooled
-liquidation protocol, extracted for third-party operators.
+actionable tasks every cycle. It is extracted from the engine that powers
+[Nectar Network](https://nectarnetwork.fun)'s pooled liquidation protocol.
+
+> **Current scope (honest):** the bundled Blend adapter provides pool
+> scanning, position health, auction **detection and valuation**. Its
+> `Execute` is deliberately a stub: a safe Blend fill must pick its
+> liquidation percent by on-chain simulation and atomically repay the
+> assumed debt in the same `submit`, and porting that verified pipeline from
+> the [reference keeper](https://github.com/Nectar-Network/nectar) is in
+> progress. The previous SDK fill code was removed because it could not
+> succeed against Blend v2 (see the NOTE in `blend/auction.go`). Vault,
+> registry, config, retry, and DEX clients are fully functional.
 
 ## Install
 

@@ -2,17 +2,14 @@
 // adapters.ProtocolAdapter interface. It wraps the lower-level
 // github.com/Nectar-Network/keeper-sdk/blend package (pool/auction/position logic)
 // and the dex package (collateral→USDC conversion), turning underwater
-// positions into Tasks and filling their auctions in Execute. The underlying
-// blend package is left intact (and fully tested); this is a thin translation
-// layer, which is what gets extracted into the keeper-sdk in Phase 4.
+// positions into Tasks. Execute is intentionally a stub in the SDK (see its
+// doc); the verified fill implementation lives in the reference keeper. The
+// underlying blend package is left intact (and fully tested); this is a thin
+// translation layer.
 package blend
 
 import (
-	"errors"
 	"fmt"
-	"math"
-	"math/big"
-	"time"
 
 	"github.com/stellar/go/keypair"
 
@@ -90,170 +87,33 @@ func (a *Adapter) GetTasks(rpc *soroban.Client) ([]adapters.Task, error) {
 	return tasks, nil
 }
 
-// Execute creates and fills the user-liquidation auction for task.Target, swaps
-// the seized collateral to USDC, and returns the real proceeds via the vault.
-// Proceeds are measured, never synthesized; capital is only returned when it was
-// actually drawn (the vault's drawn==0 path would otherwise book output as
-// cost-free profit).
+// Execute is intentionally NOT implemented in this SDK version. The previous
+// implementation was wrong-as-implemented against Blend v2 and could never
+// have filled a real auction (fixed 50% creation percent — the pool rejects
+// percents that miss its [1.03, 1.15] post-liquidation health band; fill
+// amount 0 — the amount is a fill PERCENT and 0 panics BadRequest; and a
+// bare fill followed by "swap the collateral" — a Blend fill moves no
+// tokens, the filler ASSUMES dToken debt, so repay and unwind must happen
+// atomically in the SAME submit or the keeper strands debt).
+//
+// The verified execution pipeline (simulation-chosen percent, atomic
+// fill+repay+withdraw, measured proceeds, ambiguity resolution by tx hash,
+// bad-debt fill-and-hold, interest deferral) lives in the reference keeper:
+// github.com/Nectar-Network/nectar (keeper/adapters/blend). It will be
+// ported here as a whole; until then the SDK adapter provides detection and
+// valuation only, and Execute reports that honestly instead of submitting
+// transactions that cannot succeed.
 func (a *Adapter) Execute(rpc *soroban.Client, kp *keypair.Full, task adapters.Task, vc adapters.VaultClient) (*adapters.Result, error) {
-	start := time.Now()
-	td, ok := task.Data.(taskData)
-	if !ok || td.pool == nil {
-		return &adapters.Result{Note: "missing pool snapshot"}, nil
-	}
-	pool := td.pool
-	user := task.Target
-
-	if err := core.CreateAuction(rpc, a.cfg.HorizonURL, kp, a.cfg.Passphrase, a.cfg.PoolAddr, user, 50); err != nil {
-		return nil, fmt.Errorf("create auction: %w", err)
-	}
-	auction, err := core.GetAuction(rpc, a.cfg.Passphrase, a.cfg.PoolAddr, user)
-	if err != nil {
-		return nil, fmt.Errorf("get auction: %w", err)
-	}
-	if auction == nil {
-		return &adapters.Result{Note: "no auction"}, nil
-	}
-
-	ledger, err := rpc.LatestLedger()
-	if err != nil {
-		return nil, fmt.Errorf("latest ledger: %w", err)
-	}
-	ratio := core.Profitability(*auction, pool, ledger)
-	if ratio < a.cfg.MinProfit {
-		return &adapters.Result{Block: ledger, Note: fmt.Sprintf("not profitable (%.4f < %.4f)", ratio, a.cfg.MinProfit)}, nil
-	}
-
-	bidAmt := drawAmount(auction, pool, ledger)
-
-	res := &adapters.Result{Block: ledger, Drew: bidAmt}
-
-	drawStart := time.Now()
-	if bidAmt > 0 {
-		if err := vc.Draw(bidAmt); err != nil {
-			return nil, fmt.Errorf("vault draw: %w", err)
-		}
-	}
-
-	fillErr := core.FillAuction(rpc, a.cfg.HorizonURL, kp, a.cfg.Passphrase, a.cfg.PoolAddr, user)
-	switch {
-	case fillErr == nil:
-		res.Success = true
-		res.ResponseTimeMs = time.Since(drawStart).Milliseconds()
-		if bidAmt > 0 {
-			res.Proceeds = a.swapCollateral(kp, pool, auction)
-			res.Profit = res.Proceeds - bidAmt
-			if res.Profit < 0 {
-				res.Profit = 0
-			}
-			if res.Proceeds == 0 {
-				res.Note = "zero returnable proceeds — outstanding draw at slash risk"
-			}
-		}
-	case errors.Is(fillErr, core.ErrAlreadyFilled):
-		// Another keeper won. We drew capital but never spent it — return it
-		// unchanged (no profit, no loss).
-		res.Note = "already filled by another keeper"
-		res.Proceeds = bidAmt
-	default:
-		return nil, fmt.Errorf("fill auction: %w", fillErr)
-	}
-
-	// Return only when capital was actually drawn AND there is something to send.
-	// A return failure is non-fatal: the fill already happened on-chain, so we
-	// keep the result (and its accounting) and surface the outstanding-capital
-	// risk via Note rather than discarding a realized fill.
-	if bidAmt > 0 && res.Proceeds > 0 {
-		if err := vc.ReturnProceeds(res.Proceeds, res.ResponseTimeMs); err != nil {
-			res.Note = fmt.Sprintf("return proceeds failed (capital outstanding): %v", err)
-		}
-	}
-	res.Latency = time.Since(start)
-	return res, nil
+	return &adapters.Result{Note: "fill execution is not implemented in this SDK version — " +
+		"a safe Blend fill must atomically repay the assumed debt in the same submit, with the " +
+		"liquidation percent chosen by on-chain simulation; see the reference keeper " +
+		"(github.com/Nectar-Network/nectar) for the verified implementation"}, nil
 }
 
-// EstimateCapital is best-effort: the bid is only known after the auction is
-// created, so Execute sizes the draw itself. Returns 0 here.
+// EstimateCapital returns 0: the SDK adapter does not execute fills (see
+// Execute), so no capital is ever requested.
 func (a *Adapter) EstimateCapital(task adapters.Task) (int64, error) {
 	return 0, nil
-}
-
-// drawAmount sizes the vault draw (7-decimal USDC stroops) for an auction's
-// bid leg. With oracle prices available it draws the bid's USD value at the
-// current Dutch decay plus a 5% buffer for drift between sizing and fill.
-// Without prices it falls back to the raw bid-token sum — only dimensionally
-// correct for USDC-denominated bids, which is what unpriced test pools use.
-func drawAmount(auction *core.Auction, pool *core.PoolState, ledger int64) int64 {
-	if pool.HasPrices() {
-		if usd := core.BidValueUSD(*auction, pool, ledger); usd > 0 {
-			v := math.Ceil(usd * 1.05 * 1e7)
-			if v >= math.MaxInt64 {
-				return math.MaxInt64
-			}
-			return int64(v)
-		}
-	}
-	var raw int64
-	for _, amt := range auction.Bid {
-		v := bigToInt64(amt)
-		if v > 0 {
-			raw = satAdd(raw, v)
-		}
-	}
-	return raw
-}
-
-// bigToInt64 converts a big.Int to int64, saturating at the int64 bounds.
-func bigToInt64(b *big.Int) int64 {
-	if b == nil {
-		return 0
-	}
-	if !b.IsInt64() {
-		if b.Sign() > 0 {
-			return math.MaxInt64
-		}
-		return math.MinInt64
-	}
-	return b.Int64()
-}
-
-// satAdd adds two non-negative int64s, saturating at MaxInt64.
-func satAdd(a, b int64) int64 {
-	if a > math.MaxInt64-b {
-		return math.MaxInt64
-	}
-	return a + b
-}
-
-// swapCollateral converts every non-USDC asset in the auction lot to USDC and
-// returns the total real USDC obtained. USDC already in the lot counts
-// directly; assets whose swap fails are held (excluded) rather than booked as
-// phantom profit.
-func (a *Adapter) swapCollateral(kp *keypair.Full, pool *core.PoolState, auction *core.Auction) int64 {
-	var total int64
-	for asset, amt := range auction.Lot {
-		if amt == nil {
-			continue
-		}
-		v := bigToInt64(amt)
-		if v <= 0 {
-			continue
-		}
-		if asset == a.cfg.UsdcAddr {
-			total += v
-			continue
-		}
-		if a.dex == nil {
-			continue
-		}
-		ref := oracleValueUSDC(pool, asset, v)
-		res, err := a.dex.SwapToUSDC(kp, asset, v, ref)
-		if err != nil {
-			continue
-		}
-		total += res.OutputAmount
-	}
-	return total
 }
 
 // priorityFromHF maps a health factor to a task priority: the more underwater,
@@ -269,23 +129,4 @@ func priorityFromHF(hf float64) int {
 	default:
 		return 1
 	}
-}
-
-// oracleValueUSDC returns the Blend-oracle-implied USDC value (7-decimal
-// stroops) of amt of asset, or 0 when no price is available. A zero reference
-// disables the dex slippage floor (the swap quote's on-chain min-out still
-// applies) — fabricating a reference here would be worse than none.
-func oracleValueUSDC(pool *core.PoolState, asset string, amt int64) int64 {
-	if pool == nil {
-		return 0
-	}
-	r, ok := pool.Reserves[asset]
-	if !ok || r.OraclePrice <= 0 {
-		return 0
-	}
-	v := float64(amt) * r.OraclePrice
-	if v >= math.MaxInt64 {
-		return math.MaxInt64
-	}
-	return int64(v)
 }
