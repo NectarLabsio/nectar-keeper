@@ -60,7 +60,11 @@ type VaultClient interface {
 ```
 
 Use it only when your task consumes Nectar capital. **Only return proceeds when
-you actually drew** — otherwise the vault books the return as cost-free profit.
+you actually drew** — the vault rejects a return from a keeper with no
+outstanding draw (`NoDraw`, error 13, the anti-donation guard), so the call
+simply reverts. A corollary for adapter authors: work funded from the
+operator's own float rather than a vault draw cannot be credited to the vault
+at all, and its profit accrues to the operator.
 
 ## Conventions
 

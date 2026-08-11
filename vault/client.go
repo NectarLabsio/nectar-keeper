@@ -49,6 +49,12 @@ func Draw(rpc *soroban.Client, horizonURL string, kp *keypair.Full, passphrase, 
 // retry budget than Draw because returning capital is the safer side: the
 // keeper has the funds in hand and we want to ensure they reach the vault.
 //
+// Requires an OUTSTANDING DRAW for this keeper: the vault rejects a return
+// from a keeper with drawn == 0 (NoDraw, error 13 — the anti-donation guard
+// that stops anyone inflating the share price with funds they never drew).
+// Proceeds from float-funded work therefore cannot be credited to depositors
+// through this entry point, and retrying such a call is futile.
+//
 // responseTimeMs is the keeper-observed elapsed time from draw → fill → here.
 // Pass 0 when the keeper did not actually execute (e.g. another bot beat it
 // to the auction); the registry will skip the response-time update.

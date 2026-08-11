@@ -28,11 +28,16 @@ type Task struct {
 
 // Result is the outcome of executing a Task.
 type Result struct {
-	Success        bool
-	TxHash         string
-	Block          int64         // ledger the task acted on (0 if n/a)
-	Drew           int64         // vault capital drawn (0 if none)
-	Proceeds       int64         // USDC returned to the vault (0 if none)
+	Success bool
+	TxHash  string
+	Block   int64 // ledger the task acted on (0 if n/a)
+	Drew    int64 // vault capital drawn (0 if none)
+	// Proceeds is USDC returned to the vault (0 if none). Meaningful only for
+	// vault-funded (drawn) tasks: the vault rejects a return from a keeper with
+	// no outstanding draw (NoDraw, error 13), so float-funded task types such
+	// as "bad_debt" always report 0 here and their profit accrues to the
+	// operator rather than to depositors.
+	Proceeds       int64
 	Profit         int64         // realized profit booked, max(0, proceeds-drew)
 	ResponseTimeMs int64         // observed draw→act latency for registry metrics
 	Latency        time.Duration // total Execute wall-clock
