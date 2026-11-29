@@ -15,8 +15,8 @@ import (
 
 	"github.com/stellar/go/keypair"
 
-	sdk "github.com/Nectar-Network/keeper-sdk"
-	"github.com/Nectar-Network/keeper-sdk/soroban"
+	sdk "github.com/nectarlabsio/nectar-keeper/sdk"
+	"github.com/nectarlabsio/nectar-keeper/sdk/soroban"
 )
 
 // myAdapter is a minimal ProtocolAdapter implementation.

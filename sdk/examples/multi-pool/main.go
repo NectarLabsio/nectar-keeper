@@ -16,9 +16,9 @@ import (
 	"strings"
 	"syscall"
 
-	sdk "github.com/Nectar-Network/keeper-sdk"
-	"github.com/Nectar-Network/keeper-sdk/adapters/blend"
-	"github.com/Nectar-Network/keeper-sdk/dex"
+	sdk "github.com/nectarlabsio/nectar-keeper/sdk"
+	"github.com/nectarlabsio/nectar-keeper/sdk/adapters/blend"
+	"github.com/nectarlabsio/nectar-keeper/sdk/dex"
 )
 
 func main() {

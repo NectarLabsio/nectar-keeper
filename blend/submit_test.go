@@ -10,7 +10,7 @@ import (
 
 	"github.com/stellar/go/xdr"
 
-	"github.com/nectar-network/keeper/soroban"
+	"github.com/nectarlabsio/nectar-keeper/soroban"
 )
 
 // decodeRequests pulls (type, address, amount) back out of an encoded

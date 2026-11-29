@@ -3,7 +3,7 @@
 // and call Run; the keeper polls each adapter for tasks each cycle and executes
 // them using shared vault capital.
 //
-// See github.com/Nectar-Network/keeper-sdk/adapters/blend for a reference
+// See github.com/nectarlabsio/nectar-keeper/sdk/adapters/blend for a reference
 // adapter and examples/ for runnable keepers.
 package keeper
 
@@ -17,11 +17,11 @@ import (
 
 	"github.com/stellar/go/keypair"
 
-	"github.com/Nectar-Network/keeper-sdk/adapters"
-	"github.com/Nectar-Network/keeper-sdk/dex"
-	"github.com/Nectar-Network/keeper-sdk/registry"
-	"github.com/Nectar-Network/keeper-sdk/soroban"
-	"github.com/Nectar-Network/keeper-sdk/vault"
+	"github.com/nectarlabsio/nectar-keeper/sdk/adapters"
+	"github.com/nectarlabsio/nectar-keeper/sdk/dex"
+	"github.com/nectarlabsio/nectar-keeper/sdk/registry"
+	"github.com/nectarlabsio/nectar-keeper/sdk/soroban"
+	"github.com/nectarlabsio/nectar-keeper/sdk/vault"
 )
 
 // Re-exported adapter types so SDK consumers can write keeper.ProtocolAdapter,

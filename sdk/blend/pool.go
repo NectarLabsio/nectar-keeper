@@ -7,7 +7,7 @@ import (
 
 	"github.com/stellar/go/xdr"
 
-	"github.com/Nectar-Network/keeper-sdk/soroban"
+	"github.com/nectarlabsio/nectar-keeper/sdk/soroban"
 )
 
 // PoolState is a point-in-time snapshot of a Blend pool: its reserves and the

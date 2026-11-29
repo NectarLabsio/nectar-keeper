@@ -10,9 +10,9 @@ import (
 	"github.com/stellar/go/keypair"
 	"github.com/stellar/go/xdr"
 
-	"github.com/nectar-network/keeper/adapters"
-	"github.com/nectar-network/keeper/soroban"
-	"github.com/nectar-network/keeper/vault"
+	"github.com/nectarlabsio/nectar-keeper/adapters"
+	"github.com/nectarlabsio/nectar-keeper/soroban"
+	"github.com/nectarlabsio/nectar-keeper/vault"
 )
 
 // fakeAdapter is a scriptable ProtocolAdapter for orchestration tests.

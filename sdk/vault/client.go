@@ -9,7 +9,7 @@ import (
 	"github.com/stellar/go/keypair"
 	"github.com/stellar/go/xdr"
 
-	"github.com/Nectar-Network/keeper-sdk/soroban"
+	"github.com/nectarlabsio/nectar-keeper/sdk/soroban"
 )
 
 type VaultState struct {

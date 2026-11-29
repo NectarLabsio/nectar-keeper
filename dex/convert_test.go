@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/nectar-network/keeper/soroban"
+	"github.com/nectarlabsio/nectar-keeper/soroban"
 )
 
 const testPoolUSDC = "CAQCFVLOBK5GIULPNZRGATJJMIZL5BSP7X5YJVMGCPTUEPFM4AVSRCJU"

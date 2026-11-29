@@ -16,7 +16,7 @@ import (
 	"github.com/stellar/go/keypair"
 	"github.com/stellar/go/xdr"
 
-	"github.com/nectar-network/keeper/soroban"
+	"github.com/nectarlabsio/nectar-keeper/soroban"
 )
 
 // Sentinel errors callers can branch on.

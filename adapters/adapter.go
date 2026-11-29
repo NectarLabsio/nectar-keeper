@@ -12,7 +12,7 @@ import (
 
 	"github.com/stellar/go/keypair"
 
-	"github.com/nectar-network/keeper/soroban"
+	"github.com/nectarlabsio/nectar-keeper/soroban"
 )
 
 // Task is one actionable unit of work discovered by an adapter.

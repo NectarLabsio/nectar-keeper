@@ -5,7 +5,7 @@ import (
 
 	"github.com/stellar/go/keypair"
 
-	"github.com/nectar-network/keeper/soroban"
+	"github.com/nectarlabsio/nectar-keeper/soroban"
 )
 
 // swapViaPhoenix executes a from→to swap on a Phoenix XYK pool (fallback),

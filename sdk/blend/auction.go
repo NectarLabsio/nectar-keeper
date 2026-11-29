@@ -9,7 +9,7 @@ import (
 
 	"github.com/stellar/go/xdr"
 
-	"github.com/Nectar-Network/keeper-sdk/soroban"
+	"github.com/nectarlabsio/nectar-keeper/sdk/soroban"
 )
 
 // AuctionType matches Blend v2's on-chain enum for auction storage.

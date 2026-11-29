@@ -1,6 +1,6 @@
 # CLAUDE.md — Nectar Keeper SDK
 
-Public Go module **github.com/Nectar-Network/keeper-sdk** — a framework for
+Public Go module **github.com/nectarlabsio/nectar-keeper/sdk** — a framework for
 building Soroban liquidation/automation keepers. Extracted from the Nectar
 monorepo's `keeper/` during Tranche 2 (Phase 4). Third-party operators import
 this to run their own keepers.

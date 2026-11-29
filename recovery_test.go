@@ -11,9 +11,9 @@ import (
 
 	"github.com/stellar/go/keypair"
 
-	"github.com/nectar-network/keeper/blend"
-	"github.com/nectar-network/keeper/dex"
-	"github.com/nectar-network/keeper/soroban"
+	"github.com/nectarlabsio/nectar-keeper/blend"
+	"github.com/nectarlabsio/nectar-keeper/dex"
+	"github.com/nectarlabsio/nectar-keeper/soroban"
 )
 
 const (

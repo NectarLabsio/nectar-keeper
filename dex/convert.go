@@ -7,7 +7,7 @@ import (
 
 	"github.com/stellar/go/keypair"
 
-	"github.com/nectar-network/keeper/soroban"
+	"github.com/nectarlabsio/nectar-keeper/soroban"
 )
 
 // ErrOffParity is returned when a stable-to-stable conversion quote deviates

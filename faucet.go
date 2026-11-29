@@ -12,8 +12,8 @@ import (
 	"github.com/stellar/go/strkey"
 	"github.com/stellar/go/xdr"
 
-	"github.com/nectar-network/keeper/dex"
-	"github.com/nectar-network/keeper/soroban"
+	"github.com/nectarlabsio/nectar-keeper/dex"
+	"github.com/nectarlabsio/nectar-keeper/soroban"
 )
 
 // Faucet pays a fixed amount of the vault's USDC from a pre-funded treasury
