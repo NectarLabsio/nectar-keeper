@@ -1,4 +1,4 @@
-module github.com/nectar-network/keeper
+module github.com/nectarlabsio/nectar-keeper
 
 go 1.24.0
 

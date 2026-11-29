@@ -3,9 +3,9 @@ package blend
 import (
 	"testing"
 
-	"github.com/nectar-network/keeper/adapters"
-	core "github.com/nectar-network/keeper/blend"
-	"github.com/nectar-network/keeper/soroban"
+	"github.com/nectarlabsio/nectar-keeper/adapters"
+	core "github.com/nectarlabsio/nectar-keeper/blend"
+	"github.com/nectarlabsio/nectar-keeper/soroban"
 )
 
 func TestAdapter_Name(t *testing.T) {

@@ -1,6 +1,6 @@
 // Package blend adapts the Blend liquidation protocol to the generic
 // adapters.ProtocolAdapter interface. It wraps the lower-level
-// github.com/nectar-network/keeper/blend package (pool/auction/position logic)
+// github.com/nectarlabsio/nectar-keeper/blend package (pool/auction/position logic)
 // and the dex package (token conversion, both directions), turning underwater
 // positions into Tasks and filling their auctions in Execute. The underlying
 // blend package is left intact (and fully tested); this is a thin translation
@@ -17,10 +17,10 @@ import (
 
 	"github.com/stellar/go/keypair"
 
-	"github.com/nectar-network/keeper/adapters"
-	core "github.com/nectar-network/keeper/blend"
-	"github.com/nectar-network/keeper/dex"
-	"github.com/nectar-network/keeper/soroban"
+	"github.com/nectarlabsio/nectar-keeper/adapters"
+	core "github.com/nectarlabsio/nectar-keeper/blend"
+	"github.com/nectarlabsio/nectar-keeper/dex"
+	"github.com/nectarlabsio/nectar-keeper/soroban"
 )
 
 // Config holds the per-adapter settings not passed on each call.

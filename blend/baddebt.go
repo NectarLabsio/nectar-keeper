@@ -8,7 +8,7 @@ import (
 
 	"github.com/stellar/go/keypair"
 
-	"github.com/nectar-network/keeper/soroban"
+	"github.com/nectarlabsio/nectar-keeper/soroban"
 )
 
 // CreateBadDebtAuction creates the pool's bad-debt auction via the

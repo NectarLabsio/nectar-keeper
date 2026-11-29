@@ -19,7 +19,7 @@ actionable tasks every cycle. It is extracted from the engine that powers
 ## Install
 
 ```sh
-go get github.com/Nectar-Network/keeper-sdk
+go get github.com/nectarlabsio/nectar-keeper/sdk
 ```
 
 Requires Go 1.24+. The only external dependency is the Stellar Go SDK.
@@ -51,8 +51,8 @@ import (
 	"os/signal"
 	"syscall"
 
-	sdk "github.com/Nectar-Network/keeper-sdk"
-	"github.com/Nectar-Network/keeper-sdk/adapters/blend"
+	sdk "github.com/nectarlabsio/nectar-keeper/sdk"
+	"github.com/nectarlabsio/nectar-keeper/sdk/adapters/blend"
 )
 
 func main() {

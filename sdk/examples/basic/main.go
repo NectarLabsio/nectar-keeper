@@ -17,8 +17,8 @@ import (
 	"os/signal"
 	"syscall"
 
-	sdk "github.com/Nectar-Network/keeper-sdk"
-	"github.com/Nectar-Network/keeper-sdk/adapters/blend"
+	sdk "github.com/nectarlabsio/nectar-keeper/sdk"
+	"github.com/nectarlabsio/nectar-keeper/sdk/adapters/blend"
 )
 
 func main() {

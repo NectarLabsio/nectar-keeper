@@ -16,14 +16,14 @@ import (
 	"github.com/joho/godotenv"
 	"github.com/stellar/go/keypair"
 
-	"github.com/nectar-network/keeper/adapters"
-	blendadapter "github.com/nectar-network/keeper/adapters/blend"
-	defindexadapter "github.com/nectar-network/keeper/adapters/defindex"
-	"github.com/nectar-network/keeper/blend"
-	"github.com/nectar-network/keeper/dex"
-	"github.com/nectar-network/keeper/registry"
-	"github.com/nectar-network/keeper/soroban"
-	"github.com/nectar-network/keeper/vault"
+	"github.com/nectarlabsio/nectar-keeper/adapters"
+	blendadapter "github.com/nectarlabsio/nectar-keeper/adapters/blend"
+	defindexadapter "github.com/nectarlabsio/nectar-keeper/adapters/defindex"
+	"github.com/nectarlabsio/nectar-keeper/blend"
+	"github.com/nectarlabsio/nectar-keeper/dex"
+	"github.com/nectarlabsio/nectar-keeper/registry"
+	"github.com/nectarlabsio/nectar-keeper/soroban"
+	"github.com/nectarlabsio/nectar-keeper/vault"
 )
 
 const maxSSEClients = 100

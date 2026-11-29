@@ -28,7 +28,7 @@ Registry parameters: **`min_stake` = 100 USDC**, `slash_timeout` = 3600 s, `slas
 ```sh
 mkdir my-keeper && cd my-keeper
 go mod init example.com/my-keeper
-go get github.com/Nectar-Network/keeper-sdk@v0.1.2
+go get github.com/nectarlabsio/nectar-keeper/sdk@v0.1.2
 ```
 
 ## 4. main.go

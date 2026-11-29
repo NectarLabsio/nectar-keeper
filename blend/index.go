@@ -10,7 +10,7 @@ import (
 
 	"github.com/stellar/go/xdr"
 
-	"github.com/nectar-network/keeper/soroban"
+	"github.com/nectarlabsio/nectar-keeper/soroban"
 )
 
 // BorrowerIndex is the keeper's own record of who can be liquidated, built by

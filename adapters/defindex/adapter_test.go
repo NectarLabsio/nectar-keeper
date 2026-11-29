@@ -5,8 +5,8 @@ import (
 
 	"github.com/stellar/go/xdr"
 
-	"github.com/nectar-network/keeper/adapters"
-	"github.com/nectar-network/keeper/soroban"
+	"github.com/nectarlabsio/nectar-keeper/adapters"
+	"github.com/nectarlabsio/nectar-keeper/soroban"
 )
 
 func TestAdapter_Name(t *testing.T) {

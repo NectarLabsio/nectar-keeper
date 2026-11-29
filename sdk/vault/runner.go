@@ -3,7 +3,7 @@ package vault
 import (
 	"github.com/stellar/go/keypair"
 
-	"github.com/Nectar-Network/keeper-sdk/soroban"
+	"github.com/nectarlabsio/nectar-keeper/sdk/soroban"
 )
 
 // Client binds the package-level draw/return functions to a fixed keeper and

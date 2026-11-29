@@ -5,7 +5,7 @@ import (
 
 	"github.com/stellar/go/keypair"
 
-	"github.com/nectar-network/keeper/soroban"
+	"github.com/nectarlabsio/nectar-keeper/soroban"
 )
 
 // Register registers the keeper with the on-chain KeeperRegistry.

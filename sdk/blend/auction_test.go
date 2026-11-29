@@ -8,7 +8,7 @@ import (
 
 	"math/big"
 
-	"github.com/Nectar-Network/keeper-sdk/soroban"
+	"github.com/nectarlabsio/nectar-keeper/sdk/soroban"
 )
 
 // fastRetry is the policy used in retry-classifier tests. Short delays keep
