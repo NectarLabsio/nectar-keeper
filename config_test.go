@@ -167,3 +167,19 @@ func TestParseBlendPools_ThirdFieldPoolUsdc(t *testing.T) {
 		t.Fatalf("third field not parsed: %+v", pools[0])
 	}
 }
+
+func TestAPIPortFallback(t *testing.T) {
+	t.Setenv("API_PORT", "")
+	t.Setenv("PORT", "")
+	if got := apiPort(); got != "8080" {
+		t.Fatalf("default: %q", got)
+	}
+	t.Setenv("PORT", "9000")
+	if got := apiPort(); got != "9000" {
+		t.Fatalf("PORT fallback: %q", got)
+	}
+	t.Setenv("API_PORT", "7000")
+	if got := apiPort(); got != "7000" {
+		t.Fatalf("API_PORT wins: %q", got)
+	}
+}

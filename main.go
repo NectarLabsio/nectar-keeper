@@ -195,7 +195,7 @@ func main() {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "healthcheck":
-			os.Exit(runHealthcheck(envOr("API_PORT", "8080")))
+			os.Exit(runHealthcheck(apiPort()))
 		case "version", "--version", "-v":
 			fmt.Println(version)
 			return

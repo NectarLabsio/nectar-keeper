@@ -86,7 +86,7 @@ func LoadConfig() Config {
 		SoroswapRouter: envOr("SOROSWAP_ROUTER", ""),
 		PhoenixRouter:  envOr("PHOENIX_ROUTER", ""),
 		DeFindexVault:  envOr("DEFINDEX_VAULT", ""),
-		APIPort:        envOr("API_PORT", "8080"),
+		APIPort:        apiPort(),
 	}
 
 	pollStr := envOr("POLL_INTERVAL", "10")
@@ -275,6 +275,12 @@ func parseBlendPools(multi, single string) []BlendPoolConfig {
 		pools = append(pools, pc)
 	}
 	return pools
+}
+
+// apiPort is API_PORT, else PORT (the variable Railway and most PaaS inject
+// and probe health checks on), else 8080.
+func apiPort() string {
+	return envOr("API_PORT", envOr("PORT", "8080"))
 }
 
 func mustEnv(key string) string {
