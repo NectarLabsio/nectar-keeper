@@ -3,16 +3,12 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"testing"
 
 	"github.com/stellar/go/keypair"
-	"github.com/stellar/go/xdr"
 
 	"github.com/nectarlabsio/nectar-keeper/adapters"
 	"github.com/nectarlabsio/nectar-keeper/soroban"
-	"github.com/nectarlabsio/nectar-keeper/vault"
 )
 
 // fakeAdapter is a scriptable ProtocolAdapter for orchestration tests.
@@ -34,7 +30,7 @@ func (f *fakeAdapter) GetTasks(_ *soroban.Client) ([]adapters.Task, error) {
 	return f.tasks, nil
 }
 
-func (f *fakeAdapter) Execute(_ *soroban.Client, _ *keypair.Full, task adapters.Task, _ adapters.VaultClient) (*adapters.Result, error) {
+func (f *fakeAdapter) Execute(_ *soroban.Client, _ *keypair.Full, task adapters.Task) (*adapters.Result, error) {
 	*f.executed = append(*f.executed, f.name+":"+task.Target)
 	res, ok := f.results[task.Target]
 	if !ok {
@@ -48,28 +44,6 @@ func (f *fakeAdapter) Execute(_ *soroban.Client, _ *keypair.Full, task adapters.
 
 func (f *fakeAdapter) EstimateCapital(task adapters.Task) (int64, error) {
 	return f.estimate[task.Target], nil
-}
-
-// mockVaultStateServer serves a get_state simulation whose VaultState yields
-// the given total/active (available = total - active) for every RPC call.
-func mockVaultStateServer(t *testing.T, totalUsdc, activeLiq int64) *httptest.Server {
-	t.Helper()
-	entries := xdr.ScMap{
-		{Key: soroban.ScvSymbol("active_liq"), Val: soroban.ScvI128(activeLiq)},
-		{Key: soroban.ScvSymbol("total_profit"), Val: soroban.ScvI128(0)},
-		{Key: soroban.ScvSymbol("total_shares"), Val: soroban.ScvI128(totalUsdc)},
-		{Key: soroban.ScvSymbol("total_usdc"), Val: soroban.ScvI128(totalUsdc)},
-	}
-	entriesPtr := &entries
-	b64, err := xdr.MarshalBase64(xdr.ScVal{Type: xdr.ScValTypeScvMap, Map: &entriesPtr})
-	if err != nil {
-		t.Fatalf("marshal state map: %v", err)
-	}
-	resp := `{"jsonrpc":"2.0","id":1,"result":{"latestLedger":1,"results":[{"xdr":"` + b64 + `"}]}}`
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(resp))
-	}))
 }
 
 // withFreshState swaps the package-global dashboard state for the test and
@@ -92,9 +66,8 @@ func testKeeper(t *testing.T, rpcURL string, protocols ...adapters.ProtocolAdapt
 	return &Keeper{
 		rpc: rpc,
 		kp:  kp,
-		// UsdcAddr empty → recoverStaleDraw is a no-op (no RPC in tests).
-		cfg:       Config{KeeperName: "test-keeper", VaultID: "CCXDLRE3IV5225LE3Z776KFB2VWD2MTXOJHAUKFA5RPYDJVOWCMHJ4U4"},
-		vault:     vault.NewClient(rpc, kp, "http://invalid.local", "pass", "CCXDLRE3IV5225LE3Z776KFB2VWD2MTXOJHAUKFA5RPYDJVOWCMHJ4U4"),
+		// No NECTAR_POOL: the pool snapshot is skipped (no RPC in tests).
+		cfg:       Config{KeeperName: "test-keeper"},
 		protocols: protocols,
 	}
 }
@@ -148,33 +121,6 @@ func TestCycle_ScanErrorIsIsolated(t *testing.T) {
 	}
 }
 
-// When the vault state is readable, tasks whose EstimateCapital exceeds the
-// available (total - active_liq) capital are skipped without executing.
-func TestCycle_SkipsTasksExceedingAvailableCapital(t *testing.T) {
-	withFreshState(t)
-	srv := mockVaultStateServer(t, 1000, 900) // available = 100
-	defer srv.Close()
-
-	var order []string
-	a := &fakeAdapter{
-		name:     "alpha",
-		executed: &order,
-		tasks: []adapters.Task{
-			{Protocol: "alpha", Type: "liquidation", Target: "BIG", Priority: 9},
-			{Protocol: "alpha", Type: "liquidation", Target: "FITS", Priority: 1},
-		},
-		estimate: map[string]int64{"BIG": 200, "FITS": 50},
-	}
-
-	k := testKeeper(t, srv.URL, a)
-	if err := k.cycle(); err != nil {
-		t.Fatalf("cycle: %v", err)
-	}
-	if len(order) != 1 || order[0] != "alpha:FITS" {
-		t.Fatalf("expected only the fundable task to execute, got %v", order)
-	}
-}
-
 // recordResult must append liquidation records (with tx hash + keeper
 // attribution), skip non-liquidation types, skip failures, and stay bounded.
 func TestRecordResult_LiquidationAccounting(t *testing.T) {
@@ -184,7 +130,7 @@ func TestRecordResult_LiquidationAccounting(t *testing.T) {
 
 	k.recordResult(
 		adapters.Task{Type: "liquidation", Target: "USER1"},
-		&adapters.Result{Success: true, TxHash: "abc123", Drew: 100, Proceeds: 110, Profit: 10},
+		&adapters.Result{Success: true, TxHash: "abc123", Drew: 100, Profit: 10},
 	)
 	// Non-liquidation success: logged but not recorded as a fill.
 	k.recordResult(

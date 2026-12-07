@@ -128,7 +128,7 @@ func TestLiquidationRecord_AppendedCorrectly(t *testing.T) {
 		User:      "GABC",
 		Block:     12345,
 		Drew:      100,
-		Proceeds:  110,
+		Profit:    10,
 		Timestamp: time.Now().UTC(),
 	})
 	s.mu.Unlock()

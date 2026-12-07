@@ -20,6 +20,7 @@ import (
 	"github.com/nectarlabsio/nectar-keeper/adapters"
 	core "github.com/nectarlabsio/nectar-keeper/blend"
 	"github.com/nectarlabsio/nectar-keeper/dex"
+	"github.com/nectarlabsio/nectar-keeper/nectar"
 	"github.com/nectarlabsio/nectar-keeper/soroban"
 )
 
@@ -30,25 +31,20 @@ type Config struct {
 	HorizonURL string
 	Passphrase string
 	UsdcAddr   string
-	// SlippageBps bounds how far above the oracle-implied value the keeper
-	// will pay when acquiring a non-USDC debt asset before a fill (the dex
-	// client applies the same tolerance on exits). 100 = 1%.
-	SlippageBps int
 	// Monitor makes the adapter observe-only: it scans the pool, computes
 	// health factors and publishes a ScanReport, but never emits tasks (so no
-	// capital can move toward this pool). Used for pools whose settlement
-	// asset has no verified conversion route to the vault's USDC.
+	// capital can move toward this pool).
 	Monitor bool
-	// PoolUsdc is the pool's own USDC contract when it differs from the
-	// vault's UsdcAddr. Such pools are monitor-only (FACTS.md "USDC asset
-	// bridging"): a fill would strand pre-converted capital.
+	// Pool and LineID name the Nectar v2 commitment line that funds this Blend
+	// pool's user liquidations through NectarPool.execute. Nil Pool makes the
+	// adapter observe-only for user liquidations (bad-debt fills, which use
+	// the keeper's own float, are unaffected).
+	Pool   *nectar.Pool
+	LineID uint64
+	// PoolUsdc is the pool's own USDC contract when it differs from
+	// UsdcAddr (Nectar's USDC). Such pools are monitor-only: the line's
+	// executor repays in Nectar's USDC.
 	PoolUsdc string
-	// NativeSAC is the network's native-XLM Stellar Asset Contract
-	// (soroban.NativeContractID). Balance deltas of THIS asset are depressed
-	// by the measuring transaction's own fee, so acquisitions of it are
-	// padded by nativeFeePad. Empty disables the pad (native debt legs then
-	// risk spurious under-acquisition rollbacks).
-	NativeSAC string
 	// Index is the shared borrower index. Discovery is event-driven and
 	// accumulating: the adapter no longer re-derives the candidate set from a
 	// trailing ledger window each cycle. Nil disables discovery entirely, and
@@ -63,14 +59,9 @@ type Config struct {
 	KeeperAddress string
 	// BadDebtMaxSpend caps the keeper-FLOAT USDC (7-dec stroops) committed to
 	// one bad-debt fill; 0 disables bad-debt fills entirely. Bad-debt fills
-	// never draw vault capital: the fill pays USDC (debt repay) and receives
-	// backstop LP tokens that cannot be liquidated into the vault's settlement
-	// asset before mainnet, while vault draws must return within the registry's
-	// slash_timeout — so the LP position is keeper-operator risk by design.
-	// The reward is operator-side too: even after the mainnet comet exit the
-	// USDC stays with the operator, because return_proceeds rejects a keeper
-	// with no outstanding draw (VLT-2 NoDraw)
-	// (docs/FACTS.md Decisions, fill-and-hold).
+	// never use line capital (the line executor fills user liquidations only):
+	// the fill pays USDC and receives backstop LP tokens, so the LP position
+	// is keeper-operator risk and reward by design (fill-and-hold).
 	BadDebtMaxSpend int64
 	// BadDebtHaircutBps discounts the backstop's token_spot_price when valuing
 	// the LP lot (5000 = value at 50% of spot). The haircut prices in the
@@ -87,15 +78,6 @@ type Config struct {
 // slightly larger draw.
 const drawBufferBps = 100
 
-// nativeFeePad (stroops) is added to exact-out acquisitions of the NATIVE
-// asset: the swap tx's own fee is paid from the same balance whose delta
-// measures the output, so without headroom the measured amount comes up
-// short of the request by the fee and a `got < debt` check would spuriously
-// roll back (adversarial-review finding, 2026-08-09). 1 XLM comfortably
-// covers observed Soroban resource fees (~0.05–0.6 XLM); the excess is
-// refunded by the pool's repay and swept back to USDC with the leftovers.
-const nativeFeePad = 10_000_000
-
 // badDebtBoundaryLedgers is the no-fill margin before the t=400 curve end for
 // bad-debt repay-carrying fills. A fill built at t=399 can land at t≥400,
 // where the scaled bid is empty: nothing is assumed, the repay leg has no
@@ -110,8 +92,6 @@ const badDebtBoundaryLedgers = 2
 // other callers.)
 type dexClient interface {
 	SwapToUSDC(kp *keypair.Full, tokenAddr string, amount, refValueUSDC int64) (*dex.SwapResult, error)
-	QuoteIn(from, to string, amountOut int64) (int64, error)
-	ConvertExactOut(kp *keypair.Full, from, to string, amountOut, maxIn int64) (*dex.SwapResult, error)
 	QuoteConvertIn(from, to string, amountOut int64) (int64, error)
 }
 
@@ -122,7 +102,6 @@ var (
 	coreGetAuction       = core.GetAuction
 	coreFindLiqPct       = core.FindLiquidationPercent
 	coreCreateAuction    = core.CreateAuction
-	coreFillAndUnwind    = core.FillAndUnwind
 	coreDeleteStale      = core.DeleteStaleAuction
 	coreGetAuctionByType = core.GetAuctionByType
 	coreGetBackstop      = core.GetBackstop
@@ -184,6 +163,10 @@ type Adapter struct {
 	// loggedInterestBlock dedupes the per-auction interest-deferral log line:
 	// one INFO per auction start block instead of one per 10-second cycle.
 	loggedInterestBlock int64
+
+	// line is this cycle's snapshot of the commitment line, read in GetTasks.
+	// Nil when no line is configured or it can't serve executions right now.
+	line *nectar.Line
 }
 
 // NewAdapter builds a Blend adapter. dexc may be nil to disable all token
@@ -334,15 +317,10 @@ func (a *Adapter) GetTasks(rpc *soroban.Client) ([]adapters.Task, error) {
 		report.Prices[asset] = r.OraclePrice
 	}
 
-	// Pools that settle a different USDC than the vault are scanned but never
-	// executed. A DEX route between the two USDCs exists on testnet
-	// (docs/evidence/a2-route-checks.json) but routing vault capital through
-	// it is NOT safe with the current fill model: a user-liquidation fill
-	// transfers no tokens (the filler assumes dToken debt — docs/FACTS.md
-	// "Auction asset flows"), so pre-converted capital would sit stranded in
-	// the pool's USDC, and a failed fill or an ambiguous conversion send has
-	// no sound recovery path. The route quote is still reported each scan so
-	// the operator can see live parity.
+	// Pools that settle a different USDC than Nectar's are scanned but never
+	// executed: the line executor repays in Nectar's USDC, which such a pool
+	// doesn't accept. The route quote is still reported each scan so the
+	// operator can see live parity.
 	crossUsdc := a.cfg.PoolUsdc != "" && a.cfg.PoolUsdc != a.cfg.UsdcAddr
 	if crossUsdc {
 		report.Note = "cross-USDC pool: monitored only, execution disabled (FACTS.md 'USDC asset bridging')"
@@ -355,10 +333,28 @@ func (a *Adapter) GetTasks(rpc *soroban.Client) ([]adapters.Task, error) {
 		}
 	}
 	suppressTasks := a.cfg.Monitor || crossUsdc
-
-	indexToAsset := make(map[uint32]string, len(pool.Reserves))
-	for asset, r := range pool.Reserves {
-		indexToAsset[r.Index] = asset
+	// User liquidations need a usable line; without one the pool is still
+	// scanned and reported, and bad-debt detection still runs.
+	a.line = nil
+	if !suppressTasks {
+		if l, why := a.loadLine(); l != nil {
+			a.line = l
+		} else {
+			appendNote(report, why)
+		}
+	}
+	lineCollIdx, lineUsdcIdx := int64(-1), int64(-1)
+	if a.line != nil {
+		if r, ok := pool.Reserves[a.line.Collateral]; ok {
+			lineCollIdx = int64(r.Index)
+		}
+		if r, ok := pool.Reserves[a.cfg.UsdcAddr]; ok {
+			lineUsdcIdx = int64(r.Index)
+		}
+		if lineCollIdx < 0 || lineUsdcIdx < 0 {
+			appendNote(report, "line collateral or USDC is not a reserve of this pool: user liquidations disabled")
+			a.line = nil
+		}
 	}
 
 	var tasks []adapters.Task
@@ -373,7 +369,7 @@ func (a *Adapter) GetTasks(rpc *soroban.Client) ([]adapters.Task, error) {
 			continue
 		}
 		report.Positions = append(report.Positions, adapters.PositionHealth{Address: pos.Address, HF: hf})
-		if hf >= 1.0 || suppressTasks {
+		if hf >= 1.0 || suppressTasks || a.line == nil {
 			continue
 		}
 		// A position with debt but no collateral is not user-liquidatable:
@@ -386,23 +382,20 @@ func (a *Adapter) GetTasks(rpc *soroban.Client) ([]adapters.Task, error) {
 		if len(pos.Collateral) == 0 {
 			continue
 		}
+		// The line's executor repays USDC and withdraws exactly one collateral,
+		// so the auction is shaped to the line: bid = the USDC liability only,
+		// lot = the line's collateral only. Blend accepts a subset of the
+		// position's reserves; FindLiquidationPercent sizes it by simulation.
 		// Lot assets come from `collateral` ONLY: non-collateral `supply` is
-		// not auctionable and new_auction panics InvalidLot if it appears
-		// (user_liquidation_auction.rs:73-89 @ ba22b48).
-		var bidAssets, lotAssets []string
-		for idx := range pos.Liabilities {
-			if asset, ok := indexToAsset[idx]; ok {
-				bidAssets = append(bidAssets, asset)
-			}
+		// not auctionable (user_liquidation_auction.rs:73-89 @ ba22b48).
+		if _, ok := pos.Liabilities[uint32(lineUsdcIdx)]; !ok {
+			continue
 		}
-		for idx := range pos.Collateral {
-			if asset, ok := indexToAsset[idx]; ok {
-				lotAssets = append(lotAssets, asset)
-			}
+		if _, ok := pos.Collateral[uint32(lineCollIdx)]; !ok {
+			continue
 		}
-		if len(bidAssets) == 0 || len(lotAssets) == 0 {
-			continue // unmappable reserve indices — never guess an auction shape
-		}
+		bidAssets := []string{a.cfg.UsdcAddr}
+		lotAssets := []string{a.line.Collateral}
 		tasks = append(tasks, adapters.Task{
 			Protocol: a.Name(),
 			Type:     "liquidation",
@@ -603,7 +596,7 @@ func debtNeeds(pool *core.PoolState, auction *core.Auction) ([]debtLeg, error) {
 }
 
 // padBps returns v grown by bps basis points, rounding up, saturating at
-// MaxInt64 (a saturated draw then fails at the vault instead of wrapping).
+// MaxInt64 (a saturated draw is then refused by the pool instead of wrapping).
 func padBps(v int64, bps int) int64 {
 	if v <= 0 || bps <= 0 {
 		return v
@@ -618,430 +611,19 @@ func padBps(v int64, bps int) int64 {
 	return p.Int64()
 }
 
-// acqPlan is one pre-fill acquisition: buy ask of asset (need, plus
-// nativeFeePad for the native asset) for at most maxIn USDC so the atomic
-// submit can repay a non-USDC debt leg.
-type acqPlan struct {
-	asset string
-	debt  int64
-	ask   int64
-	maxIn int64
-}
-
-// Execute runs the full verified liquidation sequence for task.Target:
-//
-//  1. create the user-liquidation auction if absent, sized by contract
-//     simulation (FindLiquidationPercent)
-//  2. wait until the verified two-phase price curve makes lot/bid ≥ MinProfit
-//     (re-entered every keeper cycle until profitable — no capital is drawn
-//     while waiting)
-//  3. draw exactly the capital the fill needs: each settle-asset debt leg in
-//     underlying + drawBufferBps, plus the oracle-capped router quote for
-//     every non-USDC debt leg (routes verified BEFORE the draw)
-//  4. acquire non-USDC debt assets via exact-out swaps
-//  5. ONE atomic submit: fill 100% + repay every leg + withdraw all seized
-//     collateral (blend.FillAndUnwind)
-//  6. swap seized collateral and acquisition leftovers back to USDC
-//  7. return measured proceeds (keeper's USDC delta over its own pre-draw
-//     float) to the vault
-//
-// Failure discipline: any deterministic failure after the draw rolls back —
-// re-sell what was acquired, return every USDC above the float. An AMBIGUOUS
-// fill (tx may still land) returns nothing this cycle; the next cycle's
-// stale-draw recovery reconciles from chain state, which a double-spending
-// rollback here would corrupt.
-func (a *Adapter) Execute(rpc *soroban.Client, kp *keypair.Full, task adapters.Task, vc adapters.VaultClient) (*adapters.Result, error) {
-	start := time.Now()
-	if task.Type == "bad_debt" {
-		return a.executeBadDebt(rpc, kp, task, start)
-	}
-	td, ok := task.Data.(taskData)
-	if !ok || td.pool == nil {
-		return &adapters.Result{Note: "missing pool snapshot"}, nil
-	}
-	pool := td.pool
-	user := task.Target
-
-	if a.cfg.Monitor {
-		return &adapters.Result{Note: "monitor-only pool — execution disabled"}, nil
-	}
-
-	// An auction for this user may already be running — ours from an earlier
-	// cycle, or another keeper's. Creating unconditionally would just panic
-	// AuctionInProgress (1212), so look first and only create when absent.
-	auction, err := coreGetAuction(rpc, a.cfg.Passphrase, a.cfg.PoolAddr, user)
-	if err != nil {
-		return nil, fmt.Errorf("get auction: %w", err)
-	}
-	if auction != nil {
-		ledger, lerr := latestLedger(rpc)
-		if lerr != nil {
-			return nil, fmt.Errorf("latest ledger: %w", lerr)
-		}
-		elapsed := ledger - auction.StartBlock
-		// Past t=400 the scaled bid is EMPTY (auction.rs:217-221): our
-		// repay-carrying atomic fill would revert on the repay leg, and
-		// re-trying it every cycle would churn vault draws. The pool's own
-		// remedy is stale deletion + re-creation (auction.rs:97-109), allowed
-		// from t=500. Between 400 and 500 nothing safe can be done — wait.
-		switch {
-		case elapsed >= core.StaleAuctionBlocks:
-			if derr := coreDeleteStale(rpc, a.cfg.HorizonURL, kp, a.cfg.Passphrase, a.cfg.PoolAddr, user,
-				core.AuctionUserLiquidation); derr != nil {
-				return nil, fmt.Errorf("delete stale auction (age %d): %w", elapsed, derr)
-			}
-			auction = nil // fall through to re-creation below
-		case elapsed >= 400:
-			return &adapters.Result{Block: ledger, Note: fmt.Sprintf(
-				"auction past the price curve (age %d, scaled bid empty) but not yet stale-deletable — waiting for t=500", elapsed)}, nil
-		}
-	}
-	if auction == nil {
-		// Don't create auctions the circuit breaker will forbid filling
-		// (freeze-review finding): check the vault's pause flags BEFORE
-		// new_auction, not just before the draw, so a paused keeper stops
-		// producing on-chain noise it can never act on. Fail closed.
-		if paused, perr := vc.LiqPaused(td.lotAssets); perr != nil {
-			return &adapters.Result{
-				Note: fmt.Sprintf("pause-flag read failed: %v — skipping (fail closed)", perr)}, nil
-		} else if paused {
-			return &adapters.Result{
-				Note: "vault liquidation pause active (global or lot asset) — not creating auction"}, nil
-		}
-		// Blend rejects a liquidation whose post-liq health factor misses the
-		// [1.03, 1.15] band, so the percentage is chosen by simulating against
-		// the pool rather than hardcoded (a fixed 50% fails with
-		// InvalidLiqTooSmall on most positions).
-		pct, perr := coreFindLiqPct(rpc, a.cfg.Passphrase, a.cfg.PoolAddr, user, td.bidAssets, td.lotAssets)
-		if perr != nil {
-			return &adapters.Result{Note: fmt.Sprintf("no acceptable liquidation size: %v", perr)}, nil
-		}
-		if err := coreCreateAuction(rpc, a.cfg.HorizonURL, kp, a.cfg.Passphrase, a.cfg.PoolAddr, user, pct,
-			td.bidAssets, td.lotAssets); err != nil {
-			return nil, fmt.Errorf("create auction: %w", err)
-		}
-		auction, err = coreGetAuction(rpc, a.cfg.Passphrase, a.cfg.PoolAddr, user)
-		if err != nil {
-			return nil, fmt.Errorf("get auction: %w", err)
-		}
-		if auction == nil {
-			return &adapters.Result{Note: "auction created but not readable"}, nil
-		}
-		logAuction("auction created", a.cfg.PoolAddr, user, pct, auction.StartBlock)
-	}
-
-	ledger, err := latestLedger(rpc)
-	if err != nil {
-		return nil, fmt.Errorf("latest ledger: %w", err)
-	}
-	ratio := core.Profitability(*auction, pool, ledger)
-	if ratio < a.cfg.MinProfit {
-		return &adapters.Result{Block: ledger, Note: fmt.Sprintf("not profitable (%.4f < %.4f)", ratio, a.cfg.MinProfit)}, nil
-	}
-
-	// Cross-USDC pools never reach here: GetTasks emits no tasks for them
-	// (see the conversion note in GetTasks). Belt-and-braces so a future
-	// caller cannot route capital through an unconverted settle asset.
-	if a.cfg.PoolUsdc != "" && a.cfg.PoolUsdc != a.cfg.UsdcAddr {
-		return &adapters.Result{Block: ledger,
-			Note: "pool settles a different USDC — execution disabled (see FACTS.md 'USDC asset bridging')"}, nil
-	}
-	settleAsset := a.cfg.UsdcAddr
-	if settleAsset == "" {
-		return &adapters.Result{Block: ledger, Note: "no USDC/settle asset configured — cannot size a draw"}, nil
-	}
-	// The vault draws/returns are 7-decimal stroops; a settle reserve with
-	// different decimals would make every amount below unit-wrong.
-	if r, ok := pool.Reserves[settleAsset]; !ok || r.Decimals != 7 {
-		return &adapters.Result{Block: ledger, Note: "settle asset missing from pool or not 7-decimal — skipping"}, nil
-	}
-
-	legs, err := debtNeeds(pool, auction)
-	if err != nil {
-		return &adapters.Result{Block: ledger, Note: fmt.Sprintf("cannot size debt legs: %v", err)}, nil
-	}
-
-	// Draw estimator: settle-asset legs cost their padded underlying amount
-	// 1:1. Every non-USDC leg is route-checked NOW — required router input,
-	// capped at oracle value + SlippageBps — so a missing route or an
-	// off-oracle price skips the task BEFORE any capital moves. The bid map
-	// is at 100% scale, an upper bound on the assumed debt at any fill time
-	// (the bid modifier only shrinks it after t=200), so the draw always
-	// covers the fill; the pool and the exact-out swaps refund what goes
-	// unused and it all returns with the proceeds.
-	var drawAmt int64
-	var plans []acqPlan
-	for _, leg := range legs {
-		if leg.asset == settleAsset {
-			drawAmt += leg.need
-			continue
-		}
-		if a.dex == nil {
-			return &adapters.Result{Block: ledger,
-				Note: fmt.Sprintf("debt leg in %s but no DEX configured — skipping", shortAddr(leg.asset))}, nil
-		}
-		// Balance deltas of the native asset are depressed by the measuring
-		// tx's own fee — ask for headroom so the NET delta still covers the
-		// debt (see nativeFeePad).
-		ask := leg.need
-		if a.cfg.NativeSAC != "" && leg.asset == a.cfg.NativeSAC {
-			ask += nativeFeePad
-		}
-		requiredIn, qerr := a.dex.QuoteIn(settleAsset, leg.asset, ask)
-		if qerr != nil {
-			return &adapters.Result{Block: ledger,
-				Note: fmt.Sprintf("no route to acquire debt asset %s: %v — skipping", shortAddr(leg.asset), qerr)}, nil
-		}
-		oracleCost := oracleValueUSDC(pool, leg.asset, ask)
-		if oracleCost <= 0 {
-			return &adapters.Result{Block: ledger,
-				Note: fmt.Sprintf("debt asset %s unpriced by oracle — skipping", shortAddr(leg.asset))}, nil
-		}
-		maxIn := padBps(oracleCost, a.cfg.SlippageBps)
-		if requiredIn > maxIn {
-			return &adapters.Result{Block: ledger,
-				Note: fmt.Sprintf("acquiring %s costs %d USDC > oracle cap %d — skipping", shortAddr(leg.asset), requiredIn, maxIn)}, nil
-		}
-		plans = append(plans, acqPlan{asset: leg.asset, debt: leg.debt, ask: ask, maxIn: maxIn})
-		drawAmt += maxIn
-	}
-	if drawAmt <= 0 {
-		return &adapters.Result{Block: ledger, Note: "bid not priceable in underlying — skipping"}, nil
-	}
-
-	res := &adapters.Result{Block: ledger, Drew: drawAmt}
-
-	// The keeper's own USDC before any capital moves. Everything it holds
-	// above this line at the end is what this operation produced — proceeds
-	// are measured against it, never inferred from auction amounts.
-	floatBefore, err := tokenBalance(rpc, a.cfg.Passphrase, a.cfg.UsdcAddr, kp.Address())
-	if err != nil {
-		return &adapters.Result{Block: ledger, Note: fmt.Sprintf("pre-draw balance read failed: %v", err)}, nil
-	}
-
-	// Baseline balances for every non-USDC asset this operation may touch —
-	// seized lot assets and acquired debt assets — taken BEFORE any capital
-	// moves. Swaps later act only on deltas above these baselines (critical
-	// for native XLM, where the keeper's fee balance must never be swapped
-	// away). An unreadable baseline aborts pre-draw: a zero default would
-	// turn the keeper's whole pre-held balance into "seized" funds.
-	touched := make([]string, 0, len(auction.Lot)+len(plans))
-	seen := map[string]bool{}
-	for asset := range auction.Lot {
-		if asset != a.cfg.UsdcAddr && !seen[asset] {
-			touched = append(touched, asset)
-			seen[asset] = true
-		}
-	}
-	for _, p := range plans {
-		if !seen[p.asset] {
-			touched = append(touched, p.asset)
-			seen[p.asset] = true
-		}
-	}
-	sort.Strings(touched) // deterministic snapshot/sweep order
-	baseline := make(map[string]int64, len(touched))
-	for _, asset := range touched {
-		bal, berr := tokenBalance(rpc, a.cfg.Passphrase, asset, kp.Address())
-		if berr != nil {
-			return &adapters.Result{Block: ledger,
-				Note: fmt.Sprintf("baseline balance read failed for %s: %v — skipping", shortAddr(asset), berr)}, nil
-		}
-		baseline[asset] = bal
-	}
-	lotAssets := make([]string, 0, len(auction.Lot))
-	for asset := range auction.Lot {
-		lotAssets = append(lotAssets, asset)
-	}
-	sort.Strings(lotAssets) // deterministic request order
-
-	drawStart := time.Now()
-	// Honest-path enforcement of the per-asset circuit breaker (freeze-review
-	// finding on DECISION F-2a): the contract can only check the ONE asset the
-	// draw declares, so check the global switch and EVERY lot asset here and
-	// refuse to commit capital if any is paused. Fail closed on a read error —
-	// a pause we cannot read may be a pause.
-	if paused, perr := vc.LiqPaused(lotAssets); perr != nil {
-		return &adapters.Result{Block: ledger,
-			Note: fmt.Sprintf("pause-flag read failed: %v — skipping (fail closed)", perr)}, nil
-	} else if paused {
-		return &adapters.Result{Block: ledger,
-			Note: "vault liquidation pause active (global or lot asset) — skipping"}, nil
-	}
-	// DECISION F-2a: the draw declares the collateral asset it targets so the
-	// vault can enforce its per-asset circuit breaker on-chain. One asset per
-	// draw: the first (sorted) non-USDC lot asset; a pure-USDC lot declares
-	// USDC itself. The multi-asset case is covered by the LiqPaused check
-	// above.
-	declaredAsset := a.cfg.UsdcAddr
-	for _, asset := range lotAssets {
-		if asset != a.cfg.UsdcAddr {
-			declaredAsset = asset
-			break
-		}
-	}
-	if err := vc.Draw(drawAmt, declaredAsset); err != nil {
-		// Nothing was acquired yet. If the draw itself is ambiguous, the next
-		// cycle's stale-draw recovery reconciles against get_keeper_draw.
-		return nil, fmt.Errorf("vault draw: %w", err)
-	}
-
-	// Acquire every non-USDC debt leg. From here on, any deterministic
-	// failure must put the vault back together: re-sell measured acquisitions
-	// and return every USDC above the keeper's own float.
-	repays := make([]core.RepayLeg, 0, len(legs))
-	for _, leg := range legs {
-		if leg.asset == settleAsset {
-			repays = append(repays, core.RepayLeg{Asset: settleAsset, Amount: leg.need})
-		}
-	}
-	for _, p := range plans {
-		swapRes, serr := a.dex.ConvertExactOut(kp, settleAsset, p.asset, p.ask, p.maxIn)
-		var got int64
-		switch {
-		case serr == nil:
-			got = swapRes.OutputAmount
-		case soroban.IsTxStatusUnknown(serr):
-			// The swap tx may still land. Rolling back now could return USDC
-			// the late-landing swap will then spend from the keeper's own
-			// float, stranding the bought asset. Re-poll the hash across the
-			// tx's remaining timebound life first.
-			_, landed, failedDet := ambiguity(rpc, serr)
-			switch {
-			case landed:
-				// Measure what actually arrived instead of trusting the plan.
-				bal, berr := tokenBalance(rpc, a.cfg.Passphrase, p.asset, kp.Address())
-				if berr != nil {
-					res.Note = fmt.Sprintf("acquisition %s landed but balance unreadable: %v — holding, next cycle reconciles", shortAddr(p.asset), berr)
-					res.Latency = time.Since(start)
-					return res, nil
-				}
-				got = bal - baseline[p.asset]
-			case failedDet:
-				a.rollback(rpc, kp, vc, pool, res, floatBefore, baseline, plans,
-					fmt.Sprintf("debt acquisition %s definitively failed: %v", shortAddr(p.asset), serr))
-				return res, nil
-			default:
-				res.Note = fmt.Sprintf("acquisition %s outcome UNKNOWN (tx may land): %v — holding funds, next cycle reconciles", shortAddr(p.asset), serr)
-				res.Latency = time.Since(start)
-				return res, nil
-			}
-		default:
-			a.rollback(rpc, kp, vc, pool, res, floatBefore, baseline, plans,
-				fmt.Sprintf("debt acquisition %s failed: %v", shortAddr(p.asset), serr))
-			return res, nil
-		}
-		if got < p.debt {
-			a.rollback(rpc, kp, vc, pool, res, floatBefore, baseline, plans,
-				fmt.Sprintf("acquired %d of %s < debt %d", got, shortAddr(p.asset), p.debt))
-			return res, nil
-		}
-		// Repay everything acquired: the pool refunds the excess over the
-		// true debt, and the refund is swept back to USDC below.
-		repays = append(repays, core.RepayLeg{Asset: p.asset, Amount: got})
-	}
-
-	// Fill + repay every leg + withdraw all collateral in one atomic submit.
-	fillTx, fillErr := coreFillAndUnwind(rpc, a.cfg.HorizonURL, kp, a.cfg.Passphrase, a.cfg.PoolAddr,
-		user, core.FullFillPct, repays, lotAssets)
-	var failNote string
-	switch {
-	case fillErr == nil:
-		res.Success = true
-		res.TxHash = fillTx
-		res.ResponseTimeMs = time.Since(drawStart).Milliseconds()
-		a.sweepToUSDC(kp, rpc, pool, touched, baseline)
-	case errors.Is(fillErr, core.ErrAlreadyFilled):
-		// Another keeper consumed the auction — or our own earlier ambiguous
-		// submit actually landed and the retry found the auction gone. Either
-		// way the truth is in the balances: sweep every touched asset's delta
-		// and return the measured USDC.
-		failNote = "auction no longer fillable (raced, or an earlier ambiguous submit landed)"
-		a.sweepToUSDC(kp, rpc, pool, touched, baseline)
-	case soroban.IsTxStatusUnknown(fillErr):
-		// The submit may still land. Selling acquired assets or returning
-		// USDC now could double-move funds the landed fill will also move —
-		// so first re-poll the hash across the tx's remaining timebound life.
-		hash, landed, failedDet := ambiguity(rpc, fillErr)
-		switch {
-		case landed:
-			res.Success = true
-			res.TxHash = hash
-			res.ResponseTimeMs = time.Since(drawStart).Milliseconds()
-			a.sweepToUSDC(kp, rpc, pool, touched, baseline)
-		case failedDet:
-			a.rollback(rpc, kp, vc, pool, res, floatBefore, baseline, plans,
-				fmt.Sprintf("fill definitively failed: %v", fillErr))
-			return res, nil
-		default:
-			// Still unknown after the timebound window: sustained RPC outage.
-			// Hold everything; the next cycle's stale-draw recovery re-reads
-			// chain state and finishes the unwind idempotently.
-			res.Note = fmt.Sprintf("fill outcome UNKNOWN (tx may land): %v — holding funds, next cycle reconciles", fillErr)
-			res.Latency = time.Since(start)
-			return res, nil
-		}
-	default:
-		// Deterministic failure — the fill did not happen. Return the draw.
-		a.rollback(rpc, kp, vc, pool, res, floatBefore, baseline, plans,
-			fmt.Sprintf("fill failed: %v", fillErr))
-		return res, nil
-	}
-
-	// Measured proceeds: whatever USDC the keeper now holds above its own
-	// pre-draw float. Covers the drawn capital that came back plus realized
-	// profit, and stays honest when a swap failed (collateral still held).
-	usdcNow, balErr := tokenBalance(rpc, a.cfg.Passphrase, a.cfg.UsdcAddr, kp.Address())
-	if balErr != nil {
-		res.Note = fmt.Sprintf("post-fill balance read failed, proceeds unknown: %v", balErr)
-	} else {
-		res.Proceeds = usdcNow - floatBefore
-		if res.Proceeds < 0 {
-			res.Proceeds = 0
-		}
-		res.Profit = res.Proceeds - drawAmt
-		if res.Profit < 0 {
-			res.Profit = 0
-		}
-		if res.Success && res.Proceeds == 0 {
-			res.Note = "zero returnable proceeds — outstanding draw at slash risk"
-		}
-	}
-
-	// Return only when capital was actually drawn AND there is something to send.
-	// A return failure is non-fatal: the fill already happened on-chain, so we
-	// keep the result (and its accounting) and surface the outstanding-capital
-	// risk via Note rather than discarding a realized fill.
-	if drawAmt > 0 && res.Proceeds > 0 {
-		if err := vc.ReturnProceeds(res.Proceeds, res.ResponseTimeMs); err != nil {
-			res.Note = fmt.Sprintf("return proceeds failed (capital outstanding): %v", err)
-		}
-	}
-	if failNote != "" {
-		if res.Note != "" {
-			res.Note = failNote + "; " + res.Note
-		} else {
-			res.Note = fmt.Sprintf("%s; returned %d of %d drawn", failNote, res.Proceeds, drawAmt)
-		}
-	}
-	res.Latency = time.Since(start)
-	return res, nil
-}
-
 // executeBadDebt runs the bad-debt fill path (docs/FACTS.md Decisions,
 // "fill-and-hold"):
 //
 //  1. create the backstop's bad-debt auction if absent — permissionless
 //     new_auction(1, backstop, [settle asset], [backstop LP token], 100).
-//     Only settle-asset (vault USDC) debt legs are supported; non-USDC bad
+//     Only settle-asset (USDC) debt legs are supported; non-USDC bad
 //     debt is skipped with a note (the lot may be auctioned by others).
 //  2. wait on the verified price curve until (LP lot value after haircut) /
 //     (assumed debt cost) ≥ MinProfit — BadDebtProfitability, using the
 //     backstop's OWN token_spot_price for the lot
-//  3. ONE atomic submit: fill + repay from the KEEPER FLOAT (never a vault
-//     draw — the LP received cannot be liquidated to vault USDC before
-//     mainnet, and vault draws must return within the registry slash
-//     timeout). Spend is capped by BadDebtMaxSpend and the available float;
+//  3. ONE atomic submit: fill + repay from the KEEPER FLOAT (never line
+//     capital — the line executor fills user liquidations only, and the LP
+//     received is not collateral it can sell). Spend is capped by BadDebtMaxSpend and the available float;
 //     if the full fill doesn't fit, the fill percent is scaled down.
 //  4. past t=400 the scaled bid is empty: capture the lot for free (bare
 //     fill, no repay, no spend) instead of deleting the stale auction.
@@ -1131,7 +713,6 @@ func (a *Adapter) executeBadDebt(rpc *soroban.Client, kp *keypair.Full, task ada
 		return res, nil
 	}
 
-	fillStart := time.Now()
 	var fillTx string
 	var fillErr error
 	var pct int64 = 100
@@ -1226,10 +807,9 @@ func (a *Adapter) executeBadDebt(rpc *soroban.Client, kp *keypair.Full, task ada
 		res.Latency = time.Since(start)
 		return res, nil
 	}
-	res.ResponseTimeMs = time.Since(fillStart).Milliseconds()
 
-	// Measure what actually moved. Vault accounting stays zero on purpose:
-	// no capital was drawn and no USDC proceeds exist — the LP is held.
+	// Measure what actually moved. Line accounting stays zero on purpose:
+	// this fill uses the keeper's own float, not a Nectar line — the LP is held.
 	lpGained, spent := int64(0), int64(0)
 	if lpNow, berr := tokenBalance(rpc, a.cfg.Passphrase, td.backstopToken, kp.Address()); berr == nil {
 		lpGained = lpNow - lpBefore
@@ -1253,38 +833,6 @@ func (a *Adapter) executeBadDebt(rpc *soroban.Client, kp *keypair.Full, task ada
 	}
 	res.Latency = time.Since(start)
 	return res, nil
-}
-
-// rollback is the deterministic-failure recovery path after a draw: re-sell
-// whatever the acquisition swaps actually delivered (measured deltas over the
-// pre-draw baseline), then return every USDC above the keeper's own float to
-// the vault. Sets res.Note with what happened; anything unrecoverable stays
-// with the keeper and the next cycle's stale-draw recovery keeps trying.
-func (a *Adapter) rollback(rpc *soroban.Client, kp *keypair.Full, vc adapters.VaultClient, pool *core.PoolState,
-	res *adapters.Result, floatBefore int64, baseline map[string]int64, plans []acqPlan, why string) {
-	acqAssets := make([]string, 0, len(plans))
-	for _, p := range plans {
-		acqAssets = append(acqAssets, p.asset)
-	}
-	a.sweepToUSDC(kp, rpc, pool, acqAssets, baseline)
-
-	usdcNow, err := tokenBalance(rpc, a.cfg.Passphrase, a.cfg.UsdcAddr, kp.Address())
-	if err != nil {
-		res.Note = fmt.Sprintf("%s; rollback balance read failed: %v — draw outstanding, next cycle recovers", why, err)
-		return
-	}
-	returnable := usdcNow - floatBefore
-	if returnable <= 0 {
-		res.Note = fmt.Sprintf("%s; nothing returnable above keeper float — draw outstanding, next cycle recovers", why)
-		return
-	}
-	if err := vc.ReturnProceeds(returnable, 0); err != nil {
-		res.Note = fmt.Sprintf("%s; rollback return failed: %v — draw outstanding, next cycle recovers", why, err)
-		return
-	}
-	res.Proceeds = returnable
-	shortfall := res.Drew - returnable
-	res.Note = fmt.Sprintf("%s; rolled back: returned %d of %d drawn (shortfall %d)", why, returnable, res.Drew, shortfall)
 }
 
 // EstimateCapital is best-effort: the bid is only known after the auction is

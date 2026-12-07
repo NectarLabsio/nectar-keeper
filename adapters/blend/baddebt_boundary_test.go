@@ -18,7 +18,7 @@ func TestExecuteBadDebt_BoundaryWaitsForFreeCapture(t *testing.T) {
 		bal.m[tUSDC] = 300_000_000
 		pcts, _, free, _ := installBadDebtSeams(t, bal, backstopAuction(), elapsed)
 
-		res, err := badDebtAdapter().Execute(nil, mustKPExec(t), badDebtTask(), &fakeVault{bal: bal})
+		res, err := badDebtAdapter().Execute(nil, mustKPExec(t), badDebtTask())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -34,7 +34,7 @@ func TestExecuteBadDebt_BoundaryWaitsForFreeCapture(t *testing.T) {
 	bal := newBalTable()
 	bal.m[tUSDC] = 300_000_000
 	pcts, _, _, _ := installBadDebtSeams(t, bal, backstopAuction(), 397)
-	res, err := badDebtAdapter().Execute(nil, mustKPExec(t), badDebtTask(), &fakeVault{bal: bal})
+	res, err := badDebtAdapter().Execute(nil, mustKPExec(t), badDebtTask())
 	if err != nil {
 		t.Fatal(err)
 	}

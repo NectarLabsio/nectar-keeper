@@ -67,8 +67,8 @@ func TestHandlePerformance_ReturnsJSON(t *testing.T) {
 	if err := json.NewDecoder(w.Body).Decode(&result); err != nil {
 		t.Fatalf("response is not JSON: %v", err)
 	}
-	if _, ok := result["vault"]; !ok {
-		t.Fatal("response missing 'vault' key")
+	if _, ok := result["pool"]; !ok {
+		t.Fatal("response missing 'pool' key")
 	}
 }
 

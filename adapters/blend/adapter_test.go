@@ -102,7 +102,7 @@ func TestAdapter_Execute_MonitorRefuses(t *testing.T) {
 		Target:   "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",
 		Data:     taskData{pool: &core.PoolState{}},
 	}
-	res, err := a.Execute(nil, nil, task, nil)
+	res, err := a.Execute(nil, nil, task)
 	if err != nil {
 		t.Fatalf("monitor Execute must not error: %v", err)
 	}

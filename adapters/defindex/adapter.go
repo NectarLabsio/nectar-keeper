@@ -119,7 +119,7 @@ func (a *Adapter) GetTasks(rpc *soroban.Client) ([]adapters.Task, error) {
 
 // Execute submits the rebalance plan, after confirming the keeper holds the
 // RebalanceManager/Manager role (an unauthorized call would always revert).
-func (a *Adapter) Execute(rpc *soroban.Client, kp *keypair.Full, task adapters.Task, _ adapters.VaultClient) (*adapters.Result, error) {
+func (a *Adapter) Execute(rpc *soroban.Client, kp *keypair.Full, task adapters.Task) (*adapters.Result, error) {
 	start := time.Now()
 	plan, ok := task.Data.(*rebalancePlan)
 	if !ok || plan == nil {

@@ -8,10 +8,9 @@ import (
 )
 
 // BlendPoolConfig is one entry of BLEND_POOLS: a pool contract address plus
-// its capital mode. Monitor pools are scanned and reported but never receive
-// vault capital. PoolUsdc, when set, names the pool's own USDC contract for
-// pools that settle in a different USDC than the vault; the keeper converts
-// vault-USDC <-> pool-USDC through the DEX with a par-anchored slippage guard.
+// its mode. Monitor pools are scanned and reported but never executed.
+// PoolUsdc, when set, names the pool's own USDC contract for pools that settle
+// in a different USDC than Nectar's; such pools are monitor-only.
 type BlendPoolConfig struct {
 	Addr     string
 	Monitor  bool
@@ -19,13 +18,18 @@ type BlendPoolConfig struct {
 }
 
 type Config struct {
-	RpcURL         string
-	HorizonURL     string
-	Passphrase     string
-	SecretKey      string
-	KeeperName     string
-	RegistryID     string
-	VaultID        string
+	RpcURL     string
+	HorizonURL string
+	Passphrase string
+	SecretKey  string
+	KeeperName string
+	RegistryID string
+	NectarPool string   // NectarPool contract; empty = observe-only
+	LineIDs    []uint64 // commitment lines this operator executes (NECTAR_LINES)
+	// OperatorBond (USDC base units) registers the operator with this bond at
+	// startup when it isn't active yet. 0 never registers: bonding spends the
+	// operator's own USDC, so it is opt-in.
+	OperatorBond   int64
 	BlendPools     []BlendPoolConfig // parsed from BLEND_POOLS (fallback: BLEND_POOL)
 	UsdcAddr       string            // USDC token contract; collateral is swapped into this
 	SoroswapRouter string            // Soroswap router contract (primary DEX); empty disables
@@ -49,23 +53,14 @@ type Config struct {
 	// WatchAddresses is an OPTIONAL additive list of addresses to probe every
 	// cycle regardless of what events say. It is a supplement to event-driven
 	// discovery, not the mechanism: leaving it empty is the normal case.
-	WatchAddresses  []string
-	KnownDepositors []string // comma-separated G-addresses for performance page
-	// XlmReserve (stroops) is the native XLM the keeper always keeps for
-	// transaction fees. Stale-draw recovery may sweep pool-reserve assets the
-	// keeper holds back into USDC, and for native XLM only the balance ABOVE
-	// this floor is ever considered sellable.
-	XlmReserve int64
+	WatchAddresses []string
 
 	// BadDebtMaxSpend (stroops) caps the keeper-float USDC committed to one
 	// bad-debt auction fill; 0 disables bad-debt fills. Bad-debt fills never
-	// use vault capital: the fill pays the assumed debt in USDC and receives
-	// backstop LP tokens, which cannot be liquidated into the vault's
-	// settlement asset before mainnet — vault draws would hit the registry
-	// slash timeout. Fill-and-hold is therefore keeper-operator risk, bounded
-	// by this cap, and operator REWARD too: the unwound USDC can never be
-	// credited to the vault, since return_proceeds rejects a keeper with no
-	// outstanding draw (NoDraw).
+	// use line capital: the line executor only fills user liquidations, and
+	// the fill receives backstop LP tokens rather than collateral.
+	// Fill-and-hold is therefore keeper-operator risk, bounded by this cap,
+	// and operator reward.
 	BadDebtMaxSpend int64
 	// BadDebtHaircutBps discounts the backstop LP spot valuation in the
 	// bad-debt profitability check (5000 = value LP at 50% of spot).
@@ -86,7 +81,7 @@ func LoadConfig() Config {
 		SecretKey:      mustEnv("KEEPER_SECRET"),
 		KeeperName:     envOr("KEEPER_NAME", "nectar-keeper-1"),
 		RegistryID:     mustEnv("REGISTRY_CONTRACT"),
-		VaultID:        mustEnv("VAULT_CONTRACT"),
+		NectarPool:     envOr("NECTAR_POOL", ""),
 		UsdcAddr:       envOr("USDC_CONTRACT", ""),
 		SoroswapRouter: envOr("SOROSWAP_ROUTER", ""),
 		PhoenixRouter:  envOr("PHOENIX_ROUTER", ""),
@@ -158,13 +153,31 @@ func LoadConfig() Config {
 		}
 	}
 
-	xlmResStr := envOr("KEEPER_XLM_RESERVE", "1000000000") // 100 XLM
-	xlmRes, err := strconv.ParseInt(xlmResStr, 10, 64)
-	if err != nil || xlmRes < 0 {
-		fmt.Fprintf(os.Stderr, "KEEPER_XLM_RESERVE=%q must be a non-negative integer (stroops)\n", xlmResStr)
+	if raw := os.Getenv("NECTAR_LINES"); raw != "" {
+		for _, f := range strings.Split(raw, ",") {
+			f = strings.TrimSpace(f)
+			if f == "" {
+				continue
+			}
+			id, err := strconv.ParseUint(f, 10, 64)
+			if err != nil || id == 0 {
+				fmt.Fprintf(os.Stderr, "NECTAR_LINES entry %q is not a line id\n", f)
+				os.Exit(1)
+			}
+			c.LineIDs = append(c.LineIDs, id)
+		}
+	}
+	if c.NectarPool != "" && len(c.LineIDs) == 0 {
+		fmt.Fprintf(os.Stderr, "NECTAR_POOL is set but NECTAR_LINES is empty: name the line ids this operator executes\n")
 		os.Exit(1)
 	}
-	c.XlmReserve = xlmRes
+	bondStr := envOr("OPERATOR_BOND", "0")
+	bond, err := strconv.ParseInt(bondStr, 10, 64)
+	if err != nil || bond < 0 {
+		fmt.Fprintf(os.Stderr, "OPERATOR_BOND=%q must be a non-negative integer (USDC base units; 0 = never register)\n", bondStr)
+		os.Exit(1)
+	}
+	c.OperatorBond = bond
 
 	bdSpendStr := envOr("BAD_DEBT_MAX_SPEND", "1000000000") // 100.0000000 USDC
 	bdSpend, err := strconv.ParseInt(bdSpendStr, 10, 64)
@@ -181,15 +194,6 @@ func LoadConfig() Config {
 		os.Exit(1)
 	}
 	c.BadDebtHaircutBps = bdHair
-
-	if raw := os.Getenv("KNOWN_DEPOSITORS"); raw != "" {
-		for _, addr := range strings.Split(raw, ",") {
-			addr = strings.TrimSpace(addr)
-			if addr != "" {
-				c.KnownDepositors = append(c.KnownDepositors, addr)
-			}
-		}
-	}
 
 	c.BlendPools = parseBlendPools(os.Getenv("BLEND_POOLS"), os.Getenv("BLEND_POOL"))
 
@@ -214,10 +218,10 @@ func LoadConfig() Config {
 
 // parseBlendPools parses BLEND_POOLS, a comma-separated list of
 // `POOL_ADDRESS[:mode[:POOL_USDC_ADDRESS]]` entries. mode is `active`
-// (default — vault capital may be used to fill this pool's auctions) or
+// (default — filled through a Nectar line when one serves the pool) or
 // `monitor` (scan and report only). The optional third field names the pool's
-// own USDC contract when it differs from the vault's USDC; fills then convert
-// through the DEX under a par-anchored slippage guard. When BLEND_POOLS is
+// own USDC contract when it differs from Nectar's USDC; such a pool is
+// monitored only. When BLEND_POOLS is
 // empty it falls back to the legacy single BLEND_POOL variable (active mode),
 // preserving backward compatibility. Duplicate addresses keep their first
 // entry. Invalid entries exit(1) rather than silently monitoring the wrong

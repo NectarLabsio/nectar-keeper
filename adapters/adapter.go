@@ -28,33 +28,13 @@ type Task struct {
 
 // Result is the outcome of executing a Task.
 type Result struct {
-	Success        bool
-	TxHash         string
-	Block          int64         // ledger the task acted on (0 if n/a)
-	Drew           int64         // vault capital drawn (0 if none)
-	Proceeds       int64         // USDC returned to the vault (0 if none)
-	Profit         int64         // realized profit booked, max(0, proceeds-drew)
-	ResponseTimeMs int64         // observed draw→act latency for registry metrics
-	Latency        time.Duration // total Execute wall-clock
-	Note           string        // human-readable status (e.g. "already filled")
-}
-
-// VaultClient is the capital interface adapters use; the keeper supplies a
-// concrete implementation (vault.Client). Kept minimal so adapters never touch
-// RPC/keypair plumbing for draw/return.
-//
-// Draw declares the collateral asset the drawn capital targets (contract
-// DECISION F-2a): the vault enforces its global and per-asset liquidation
-// circuit breakers on-chain against this declaration.
-type VaultClient interface {
-	Draw(amount int64, asset string) error
-	ReturnProceeds(amount, responseTimeMs int64) error
-	// LiqPaused reports whether the vault currently blocks liquidation draws —
-	// globally, or for ANY of the given assets. The contract can only enforce
-	// the ONE asset a draw declares, so the honest keeper checks every asset
-	// an operation touches before committing capital (DECISION F-2a
-	// honest-path enforcement; slashing backs the dishonest case).
-	LiqPaused(assets []string) (bool, error)
+	Success bool
+	TxHash  string
+	Block   int64         // ledger the task acted on (0 if n/a)
+	Drew    int64         // capital the Nectar line lent for the execution (0 if none)
+	Profit  int64         // profit of the execution, in USDC base units
+	Latency time.Duration // total Execute wall-clock
+	Note    string        // human-readable status (e.g. "already filled")
 }
 
 // ProtocolAdapter is implemented by every protocol integration.
@@ -63,8 +43,9 @@ type ProtocolAdapter interface {
 	Name() string
 	// GetTasks scans the protocol for actionable work this cycle.
 	GetTasks(rpc *soroban.Client) ([]Task, error)
-	// Execute performs one task, drawing/returning vault capital as needed.
-	Execute(rpc *soroban.Client, kp *keypair.Full, task Task, vault VaultClient) (*Result, error)
+	// Execute performs one task. Capital, when a task needs it, comes from a
+	// Nectar line inside the same transaction; adapters never hold it.
+	Execute(rpc *soroban.Client, kp *keypair.Full, task Task) (*Result, error)
 	// EstimateCapital returns the USDC needed to execute a task (0 if none).
 	EstimateCapital(task Task) (int64, error)
 }

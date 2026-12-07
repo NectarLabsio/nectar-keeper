@@ -22,31 +22,25 @@ func TestEnvOr_Set(t *testing.T) {
 	}
 }
 
-func TestKnownDepositors_Parsed(t *testing.T) {
+func TestNectarLines_Parsed(t *testing.T) {
 	setRequiredEnvs(t)
-	os.Setenv("KNOWN_DEPOSITORS", "GABC,GXYZ, GFOO ")
-	defer os.Unsetenv("KNOWN_DEPOSITORS")
-
+	t.Setenv("NECTAR_POOL", "CDWWZE7LC77RFBTRAU3DIIAHTOHTC7R47LEGEVO4KMPSXEFBSRUT6XKK")
+	t.Setenv("NECTAR_LINES", "1, 7")
+	t.Setenv("OPERATOR_BOND", "10000000000")
 	cfg := LoadConfig()
-	if len(cfg.KnownDepositors) != 3 {
-		t.Fatalf("expected 3 depositors, got %d", len(cfg.KnownDepositors))
+	if len(cfg.LineIDs) != 2 || cfg.LineIDs[0] != 1 || cfg.LineIDs[1] != 7 {
+		t.Fatalf("lines %v", cfg.LineIDs)
 	}
-	if cfg.KnownDepositors[0] != "GABC" {
-		t.Fatalf("unexpected first depositor: %q", cfg.KnownDepositors[0])
-	}
-	// spaces trimmed
-	if cfg.KnownDepositors[2] != "GFOO" {
-		t.Fatalf("expected trimmed %q, got %q", "GFOO", cfg.KnownDepositors[2])
+	if cfg.OperatorBond != 10_000_000_000 {
+		t.Fatalf("bond %d", cfg.OperatorBond)
 	}
 }
 
-func TestKnownDepositors_Empty(t *testing.T) {
+func TestNectarPool_DefaultsObserveOnly(t *testing.T) {
 	setRequiredEnvs(t)
-	os.Unsetenv("KNOWN_DEPOSITORS")
-
 	cfg := LoadConfig()
-	if len(cfg.KnownDepositors) != 0 {
-		t.Fatalf("expected empty depositor list, got %d", len(cfg.KnownDepositors))
+	if cfg.NectarPool != "" || len(cfg.LineIDs) != 0 || cfg.OperatorBond != 0 {
+		t.Fatalf("want observe-only defaults, got pool %q lines %v bond %d", cfg.NectarPool, cfg.LineIDs, cfg.OperatorBond)
 	}
 }
 
@@ -107,7 +101,6 @@ func setRequiredEnvs(t *testing.T) {
 	pairs := map[string]string{
 		"KEEPER_SECRET":     "SABC123FAKE",
 		"REGISTRY_CONTRACT": "CABC123FAKE",
-		"VAULT_CONTRACT":    "CDEF456FAKE",
 		"BLEND_POOL":        "CGHI789FAKE",
 		"POLL_INTERVAL":     "10",
 		"MIN_PROFIT":        "1.02",

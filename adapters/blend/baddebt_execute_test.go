@@ -141,7 +141,7 @@ func TestExecuteBadDebt_HappyPath(t *testing.T) {
 	pcts, spends, free, _ := installBadDebtSeams(t, bal, backstopAuction(), 300)
 
 	a := badDebtAdapter()
-	res, err := a.Execute(nil, mustKPExec(t), badDebtTask(), &fakeVault{bal: bal})
+	res, err := a.Execute(nil, mustKPExec(t), badDebtTask())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,8 +161,8 @@ func TestExecuteBadDebt_HappyPath(t *testing.T) {
 	if *free != 0 {
 		t.Errorf("free-capture path must not run before t=400")
 	}
-	if res.Drew != 0 || res.Proceeds != 0 || res.Profit != 0 {
-		t.Errorf("vault accounting must stay zero (float-funded): drew=%d proceeds=%d profit=%d", res.Drew, res.Proceeds, res.Profit)
+	if res.Drew != 0 || res.Profit != 0 {
+		t.Errorf("line accounting must stay zero (float-funded): drew=%d profit=%d", res.Drew, res.Profit)
 	}
 	if !strings.Contains(res.Note, "fill-and-hold") ||
 		!strings.Contains(res.Note, "received 200000000 backstop LP") ||
@@ -178,7 +178,7 @@ func TestExecuteBadDebt_WaitsWhenUnprofitable(t *testing.T) {
 	bal.m[tUSDC] = 300_000_000
 	pcts, _, free, _ := installBadDebtSeams(t, bal, backstopAuction(), 100)
 
-	res, err := badDebtAdapter().Execute(nil, mustKPExec(t), badDebtTask(), &fakeVault{bal: bal})
+	res, err := badDebtAdapter().Execute(nil, mustKPExec(t), badDebtTask())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +197,7 @@ func TestExecuteBadDebt_PartialFillWhenFloatShort(t *testing.T) {
 	bal.m[tLP] = 0
 	pcts, spends, _, _ := installBadDebtSeams(t, bal, backstopAuction(), 300)
 
-	res, err := badDebtAdapter().Execute(nil, mustKPExec(t), badDebtTask(), &fakeVault{bal: bal})
+	res, err := badDebtAdapter().Execute(nil, mustKPExec(t), badDebtTask())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +221,7 @@ func TestExecuteBadDebt_InsufficientFloatSkips(t *testing.T) {
 	bal.m[tUSDC] = 500_000 // 0.05 USDC
 	pcts, _, _, _ := installBadDebtSeams(t, bal, backstopAuction(), 300)
 
-	res, err := badDebtAdapter().Execute(nil, mustKPExec(t), badDebtTask(), &fakeVault{bal: bal})
+	res, err := badDebtAdapter().Execute(nil, mustKPExec(t), badDebtTask())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +236,7 @@ func TestExecuteBadDebt_InsufficientFloatSkips(t *testing.T) {
 // BadDebtMaxSpend=0 disables the path before any chain read.
 func TestExecuteBadDebt_DisabledByCap(t *testing.T) {
 	a := NewAdapter(Config{PoolAddr: tPool, MinProfit: 1.02, Passphrase: "test", UsdcAddr: tUSDC}, nil)
-	res, err := a.Execute(nil, mustKPExec(t), badDebtTask(), &fakeVault{bal: newBalTable()})
+	res, err := a.Execute(nil, mustKPExec(t), badDebtTask())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +253,7 @@ func TestExecuteBadDebt_NonSettleBidSkipped(t *testing.T) {
 	bal := newBalTable()
 	pcts, _, free, _ := installBadDebtSeams(t, bal, auction, 300)
 
-	res, err := badDebtAdapter().Execute(nil, mustKPExec(t), badDebtTask(), &fakeVault{bal: bal})
+	res, err := badDebtAdapter().Execute(nil, mustKPExec(t), badDebtTask())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -290,7 +290,7 @@ func TestExecuteBadDebt_CreatesWhenAbsent(t *testing.T) {
 	}
 	t.Cleanup(func() { coreGetAuctionByType, coreCreateBadDebt = prevGet, prevCreate })
 
-	res, err := badDebtAdapter().Execute(nil, mustKPExec(t), badDebtTask(), &fakeVault{bal: bal})
+	res, err := badDebtAdapter().Execute(nil, mustKPExec(t), badDebtTask())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -316,7 +316,7 @@ func TestExecuteBadDebt_NoSettleLegNoCreate(t *testing.T) {
 	td.liabAssets = []string{tXLM}
 	task.Data = td
 
-	res, err := badDebtAdapter().Execute(nil, mustKPExec(t), task, &fakeVault{bal: bal})
+	res, err := badDebtAdapter().Execute(nil, mustKPExec(t), task)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -336,7 +336,7 @@ func TestExecuteBadDebt_FreeCaptureAfterCurve(t *testing.T) {
 	usdcBefore := bal.m[tUSDC]
 	pcts, _, free, _ := installBadDebtSeams(t, bal, backstopAuction(), 450)
 
-	res, err := badDebtAdapter().Execute(nil, mustKPExec(t), badDebtTask(), &fakeVault{bal: bal})
+	res, err := badDebtAdapter().Execute(nil, mustKPExec(t), badDebtTask())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -363,7 +363,7 @@ func TestExecuteBadDebt_RacedLost(t *testing.T) {
 	}
 	t.Cleanup(func() { coreFillBadDebt = prev })
 
-	res, err := badDebtAdapter().Execute(nil, mustKPExec(t), badDebtTask(), &fakeVault{bal: bal})
+	res, err := badDebtAdapter().Execute(nil, mustKPExec(t), badDebtTask())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -398,7 +398,7 @@ func TestExecuteBadDebt_AmbiguousResolvedLanded(t *testing.T) {
 	t.Cleanup(func() { coreFillBadDebt = prev })
 	installAwait(t, func(hash string) error { return nil }) // landed
 
-	res, err := badDebtAdapter().Execute(nil, mustKPExec(t), badDebtTask(), &fakeVault{bal: bal})
+	res, err := badDebtAdapter().Execute(nil, mustKPExec(t), badDebtTask())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -426,7 +426,7 @@ func TestExecuteBadDebt_AmbiguousUnknownHolds(t *testing.T) {
 		return &soroban.TxStatusUnknownError{Hash: hash, Err: errors.New("still pending")}
 	})
 
-	res, err := badDebtAdapter().Execute(nil, mustKPExec(t), badDebtTask(), &fakeVault{bal: bal})
+	res, err := badDebtAdapter().Execute(nil, mustKPExec(t), badDebtTask())
 	if err != nil {
 		t.Fatal(err)
 	}
