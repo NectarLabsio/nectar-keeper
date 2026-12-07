@@ -807,11 +807,18 @@ type perfResponse struct {
 }
 
 func handlePerformance(w http.ResponseWriter, r *http.Request) {
+	// Copy under the lock: KeeperStats holds pointers that recordResult
+	// mutates, and encoding them after RUnlock races with the cycle.
 	state.mu.RLock()
+	stats := make(map[string]*KeeperStat, len(state.KeeperStats))
+	for k, v := range state.KeeperStats {
+		c := *v
+		stats[k] = &c
+	}
 	resp := perfResponse{
 		Pool:         state.Pool,
-		KeeperStats:  state.KeeperStats,
-		Liquidations: state.Liquidations,
+		KeeperStats:  stats,
+		Liquidations: append([]LiquidationRecord(nil), state.Liquidations...),
 	}
 	state.mu.RUnlock()
 	w.Header().Set("Content-Type", "application/json")
