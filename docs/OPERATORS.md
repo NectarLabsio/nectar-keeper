@@ -201,10 +201,68 @@ simulations then fail and nothing is spent beyond simulation.
 
 ## 8. Monitoring
 
-- `GET /healthz`: `200` while the last successful cycle is recent; `503` with a JSON reason when
-  it is stale. Used by the Docker `HEALTHCHECK` and the Railway deploy health check.
+### Endpoints
+
+- `GET /healthz`: `200` while the last successful cycle (or process start, before the first
+  one) is within `HEALTH_STALE_SECS`; `503` otherwise. The body is JSON:
+  `{"status":"ok","last_success":"...","seconds_since_success":4.2,"stale_after_seconds":120,...}`.
+  A cycle counts as successful when at least one protocol scan succeeded. Used by the Docker
+  `HEALTHCHECK` and the Railway deploy health check.
 - `GET /metrics`: Prometheus text format. Scrape it every 15–60 s.
 - `GET /api/state`, `GET /api/performance`, `GET /api/events` (SSE): dashboard JSON.
+
+### Metrics
+
+| Metric | Type | Meaning |
+| --- | --- | --- |
+| `nectar_cycles_total` / `nectar_cycle_failures_total` | counter | Cycles run / cycles where every scan failed |
+| `nectar_cycle_duration_seconds` | histogram | Cycle wall time (also `nectar_cycle_duration_ms`, last cycle) |
+| `nectar_cycle_overruns_total` | counter | Cycles longer than `POLL_INTERVAL` |
+| `nectar_last_successful_cycle_timestamp_seconds` | gauge | Unix time of the last successful cycle |
+| `nectar_tasks_found_total{protocol,type}` / `nectar_tasks_last_cycle` | counter / gauge | Actionable tasks discovered |
+| `nectar_preflight_refusals_total{error}` | counter | Executions the pool refused in preflight or simulation, by pool error name (`unknown` when uncoded) |
+| `nectar_executes_submitted_total` / `_succeeded_total` / `_failed_total` | counter | `execute` transactions sent / landed / not landed |
+| `nectar_task_errors_total{protocol}` | counter | Task executions that errored (RPC, auction reads) |
+| `nectar_profit_usdc_total` / `nectar_drawn_usdc_total` | counter | Simulated profit and line capital of landed executes, USDC base units (7 decimals) |
+| `nectar_execute_fees_stroops_total` | counter | Fees charged for landed `execute` transactions |
+| `nectar_liquidations_total` | counter | Successful auction fills |
+| `nectar_rpc_requests_total{method}` / `nectar_rpc_errors_total{method}` | counter | Soroban RPC and Horizon calls |
+| `nectar_rpc_latency_seconds{method}` | histogram | RPC latency |
+| `nectar_operator_balance{asset="XLM"\|"USDC"}` | gauge | Operator balances, whole units (refreshed every 60 s) |
+| `nectar_operator_active` | gauge | 1 when the operator is active in the registry |
+| `nectar_line_headroom_usdc{line}` / `nectar_line_used_usdc{line}` / `nectar_line_active{line}` | gauge | Per-line capacity |
+| `nectar_pool_paused` | gauge | 1 when the guardian paused the pool |
+| `nectar_breaker_tripped{collateral}` | gauge | 1 when a line collateral's circuit breaker is tripped |
+| `nectar_pool_senior_assets` / `nectar_pool_junior_assets` | gauge | Tranche assets, base units |
+| `nectar_borrowers_tracked` / `nectar_borrowers_with_debt` | gauge | Borrower index size |
+| `nectar_alerts_firing` / `nectar_alerts_sent_total` | gauge / counter | Built-in alerter state |
+
+### Alerts
+
+The keeper has a built-in alerter, so a single operator needs no Alertmanager. Set
+`ALERT_WEBHOOK_URL` to a Discord or Slack incoming webhook, a Telegram
+`https://api.telegram.org/bot<token>/sendMessage` URL (plus `ALERT_TELEGRAM_CHAT_ID`), or any
+endpoint that accepts JSON. Every message is one POST of:
+
+```json
+{"text": "[CRITICAL] nectar-keeper my-keeper: RPC down: 5 consecutive failed calls: ...",
+ "content": "<same text>", "alert": "rpc_down", "severity": "critical",
+ "summary": "RPC down: ...", "keeper": "my-keeper", "ts": "<RFC3339>"}
+```
+
+| Alert | Fires when | Severity |
+| --- | --- | --- |
+| `stale_cycle` | No successful cycle for `ALERT_STALE_MINUTES` | critical |
+| `low_xlm` | Operator XLM below `ALERT_MIN_XLM` | warning |
+| `execute_failures` | `ALERT_EXECUTE_FAILURES` consecutive failed executions (sent but not landed, or errored) | critical |
+| `pool_paused` | The NectarPool is paused | warning |
+| `breaker:<collateral>` | A line collateral's circuit breaker is tripped | warning |
+| `rpc_down` | `ALERT_RPC_FAILURES` consecutive failed RPC/Horizon calls | critical |
+
+Rules are evaluated every 30 s on their own goroutine, so a hung cycle still raises
+`stale_cycle`. An alert that keeps firing is repeated at most every `ALERT_COOLDOWN_SECS`; when it
+clears, one `resolved` message is sent. No more than `ALERT_MAX_PER_HOUR` messages go out per
+rolling hour in total. Without a webhook, alerts are written to the log as `WARN alert ...`.
 
 ## 9. Troubleshooting by pool error
 
@@ -331,3 +389,17 @@ Other:
 | `FAUCET_SECRET` | empty | Testnet USDC faucet treasury key. Empty disables the faucet |
 | `FAUCET_AMOUNT` | `10000000000` | Stroops per faucet claim |
 | `FAUCET_COOLDOWN_SECS` | `3600` | Per-address faucet cooldown |
+
+Health and alerting:
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `HEALTH_STALE_SECS` | `max(120, 6 × POLL_INTERVAL)` | `/healthz` returns 503 after this long without a successful cycle |
+| `ALERT_WEBHOOK_URL` | empty | Webhook for alerts (secret). Empty: alerts are only logged |
+| `ALERT_TELEGRAM_CHAT_ID` | empty | Added as `chat_id` for Telegram's `sendMessage` |
+| `ALERT_STALE_MINUTES` | `5` | `stale_cycle` threshold |
+| `ALERT_MIN_XLM` | `20` | `low_xlm` threshold in XLM. `0` disables |
+| `ALERT_EXECUTE_FAILURES` | `3` | `execute_failures` threshold |
+| `ALERT_RPC_FAILURES` | `5` | `rpc_down` threshold |
+| `ALERT_COOLDOWN_SECS` | `1800` | Minimum interval between repeats of one firing alert |
+| `ALERT_MAX_PER_HOUR` | `20` | Global cap on alert messages per rolling hour |

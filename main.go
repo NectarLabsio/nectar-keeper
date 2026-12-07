@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"github.com/nectarlabsio/nectar-keeper/adapters"
 	blendadapter "github.com/nectarlabsio/nectar-keeper/adapters/blend"
 	defindexadapter "github.com/nectarlabsio/nectar-keeper/adapters/defindex"
+	"github.com/nectarlabsio/nectar-keeper/alert"
 	"github.com/nectarlabsio/nectar-keeper/blend"
 	"github.com/nectarlabsio/nectar-keeper/dex"
 	"github.com/nectarlabsio/nectar-keeper/nectar"
@@ -216,6 +218,8 @@ func main() {
 	logInfo("keeper starting", "version", version)
 
 	rpc := soroban.NewClient(cfg.RpcURL)
+	rpc.Observe = observeRPC
+	healthStaleAfter = cfg.HealthStaleAfter
 
 	reg := &nectar.Registry{RPC: rpc, Passphrase: cfg.Passphrase, HorizonURL: cfg.HorizonURL, ID: cfg.RegistryID}
 	active, err := reg.IsActive(kp.Address())
@@ -263,10 +267,14 @@ func main() {
 	lineFor := map[string]uint64{}
 	if k.pool != nil {
 		for _, id := range cfg.LineIDs {
-			l, err := k.pool.Line(id)
+			// A line that can't be read at startup would leave its Blend pool
+			// without an adapter for the life of the process, so retry and then
+			// exit non-zero for the supervisor to restart us, rather than run
+			// on silently doing nothing.
+			l, err := readLineWithRetry(k.pool, id, 5, 2*time.Second)
 			if err != nil {
-				logErr("line unreadable", "line", id, "err", err)
-				continue
+				logErr("line unreadable at startup: exiting so the supervisor restarts the keeper", "line", id, "err", err)
+				os.Exit(1)
 			}
 			if prev, dup := lineFor[l.Market]; dup {
 				logWarn("two lines serve one Blend pool; using the first", "pool", short(l.Market), "kept", prev, "ignored", id)
@@ -360,6 +368,30 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
+	al := alert.New(alert.Config{
+		WebhookURL:       cfg.AlertWebhookURL,
+		TelegramChatID:   cfg.AlertTelegramChatID,
+		Keeper:           cfg.KeeperName,
+		Cooldown:         cfg.AlertCooldown,
+		MaxPerHour:       cfg.AlertMaxPerHour,
+		StaleAfter:       cfg.AlertStaleAfter,
+		MinXLM:           cfg.AlertMinXLM,
+		ExecFailures:     cfg.AlertExecFailures,
+		RPCFailures:      cfg.AlertRPCFailures,
+		NotifyOnResolved: true,
+		OnSendError: func(m alert.Message, err error) {
+			logWarn("alert delivery failed", "key", m.Key, "err", err)
+		},
+	}, nil)
+	if al.Enabled() {
+		logInfo("alerting enabled", "stale_after", cfg.AlertStaleAfter, "min_xlm", cfg.AlertMinXLM,
+			"exec_failures", cfg.AlertExecFailures, "rpc_failures", cfg.AlertRPCFailures, "cooldown", cfg.AlertCooldown)
+	} else {
+		logInfo("alerting disabled (ALERT_WEBHOOK_URL unset): alerts are logged only")
+	}
+	probe := &operatorProbe{rpc: rpc, passphrase: cfg.Passphrase, address: kp.Address(), usdc: cfg.UsdcAddr, registry: reg}
+	go runMonitor(ctx, probe, al, 30*time.Second, 60*time.Second)
+
 	ticker := time.NewTicker(time.Duration(cfg.PollInterval) * time.Second)
 	defer ticker.Stop()
 
@@ -378,11 +410,19 @@ func main() {
 		case <-ticker.C:
 			appMet.cyclesTotal.Add(1)
 			started := time.Now()
-			if err := k.cycle(); err != nil {
+			err := k.cycle()
+			if err != nil {
+				km.cycleFailures.Inc()
 				logWarn("cycle error", "err", err)
 				state.addEvent(fmt.Sprintf("cycle error: %v", err))
 			}
-			elapsed := time.Since(started)
+			done := time.Now()
+			health.cycleDone(done, err == nil)
+			if err == nil {
+				km.lastSuccessTS.Set(float64(done.Unix()))
+			}
+			elapsed := done.Sub(started)
+			km.cycleSeconds.Observe(elapsed.Seconds())
 			appMet.cycleMillis.Store(elapsed.Milliseconds())
 			tracked, debtors := appMet.borrowersTracked.Load(), appMet.borrowersDebtors.Load()
 			// The cycle runs inline on this goroutine, so a cycle longer than
@@ -420,12 +460,19 @@ func (k *Keeper) cycle() error {
 	// Borrower counts are per pool; sum them across adapters before publishing,
 	// or a multi-pool keeper reports only whichever pool happened to scan last.
 	var cycleTracked, cycleDebtors int64
+	scansOK := 0
+	var lastScanErr error
 	for _, ad := range k.protocols {
 		tasks, err := ad.GetTasks(k.rpc)
 		if err != nil {
+			lastScanErr = err
 			logWarn("get tasks failed", "protocol", ad.Name(), "err", err)
 			state.addEvent(fmt.Sprintf("%s scan error: %v", ad.Name(), err))
 			continue
+		}
+		scansOK++
+		for _, task := range tasks {
+			km.tasksFound.Inc(task.Protocol, task.Type)
 		}
 
 		// Adapters that report scans (one Blend pool each) surface everything
@@ -495,6 +542,7 @@ func (k *Keeper) cycle() error {
 	appMet.borrowersTracked.Store(cycleTracked)
 	appMet.borrowersDebtors.Store(cycleDebtors)
 
+	km.tasksLastCycle.Set(float64(len(planned)))
 	sort.SliceStable(planned, func(i, j int) bool {
 		return planned[i].task.Priority > planned[j].task.Priority
 	})
@@ -504,6 +552,7 @@ func (k *Keeper) cycle() error {
 		logInfo("executing task", "protocol", task.Protocol, "type", task.Type,
 			"target", short(task.Target), "priority", task.Priority)
 		res, err := p.ad.Execute(k.rpc, k.kp, task)
+		observeResult(task, res, err)
 		if err != nil {
 			logWarn("execute failed", "protocol", task.Protocol, "type", task.Type,
 				"target", short(task.Target), "err", err)
@@ -516,13 +565,40 @@ func (k *Keeper) cycle() error {
 	state.Positions = posRows
 	state.mu.Unlock()
 
-	if snap := k.poolSnapshot(); snap != nil {
+	snap := k.poolSnapshot()
+	snapOK := snap != nil
+	if snap != nil {
 		state.mu.Lock()
 		state.Pool = snap
 		state.mu.Unlock()
 	}
 
+	// A cycle in which every protocol scan failed saw nothing: it must not
+	// count as a successful (liveness-proving) cycle.
+	if len(k.protocols) > 0 && scansOK == 0 {
+		return fmt.Errorf("all %d protocol scans failed: %w", len(k.protocols), lastScanErr)
+	}
+	if len(k.protocols) == 0 && k.pool != nil && !snapOK {
+		return errors.New("no protocols configured and the NectarPool is unreadable")
+	}
 	return nil
+}
+
+// readLineWithRetry reads a line, retrying with doubling backoff.
+func readLineWithRetry(p *nectar.Pool, id uint64, attempts int, backoff time.Duration) (*nectar.Line, error) {
+	var err error
+	for i := 0; i < attempts; i++ {
+		var l *nectar.Line
+		if l, err = p.Line(id); err == nil {
+			return l, nil
+		}
+		logWarn("line unreadable, retrying", "line", id, "attempt", i+1, "of", attempts, "err", err)
+		if i < attempts-1 {
+			time.Sleep(backoff)
+			backoff *= 2
+		}
+	}
+	return nil, err
 }
 
 // recordResult folds an adapter Result into dashboard state and metrics.
@@ -587,14 +663,25 @@ func (k *Keeper) poolSnapshot() *PoolSnapshot {
 		return nil
 	}
 	snap := &PoolSnapshot{SeniorAssets: senior.Int64(), JuniorAssets: junior.Int64(), Paused: paused}
+	var lines []*nectar.Line
+	breakers := map[string]bool{}
 	for _, id := range k.cfg.LineIDs {
 		l, err := k.pool.Line(id)
 		if err != nil {
 			continue
 		}
+		lines = append(lines, l)
 		snap.Lines = append(snap.Lines, lineRow{ID: l.ID, Market: l.Market, Collateral: l.Collateral, Active: l.Active,
 			NotionalCap: l.NotionalCap, Used: l.Used, Executions: l.Executions, TotalProfit: l.TotalProfit})
+		if _, seen := breakers[l.Collateral]; !seen {
+			if tripped, err := k.pool.CollateralPaused(l.Collateral); err == nil {
+				breakers[l.Collateral] = tripped
+			} else {
+				logWarn("pool snapshot: collateral_paused", "collateral", short(l.Collateral), "err", err)
+			}
+		}
 	}
+	observePool(snap, lines, breakers)
 	return snap
 }
 
@@ -629,9 +716,7 @@ func serveHTTP(port string) {
 	mux.HandleFunc("/api/faucet/info", corsMiddleware(handleFaucetInfo))
 	mux.HandleFunc("/api/faucet", corsMiddleware(handleFaucetClaim))
 	mux.HandleFunc("/metrics", handleMetrics)
-	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	})
+	mux.HandleFunc("/healthz", handleHealthz)
 
 	addr := ":" + port
 	logInfo("API server listening", "addr", addr)
@@ -733,37 +818,6 @@ func handlePerformance(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewEncoder(w).Encode(resp); err != nil {
 		logWarn("handlePerformance encode error", "err", err)
 	}
-}
-
-func handleMetrics(w http.ResponseWriter, r *http.Request) {
-	state.mu.RLock()
-	var senior, junior int64
-	if state.Pool != nil {
-		senior, junior = state.Pool.SeniorAssets, state.Pool.JuniorAssets
-	}
-	state.mu.RUnlock()
-
-	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
-	fmt.Fprintf(w, "# HELP nectar_cycles_total Number of keeper poll cycles\n")
-	fmt.Fprintf(w, "nectar_cycles_total %d\n", appMet.cyclesTotal.Load())
-	fmt.Fprintf(w, "# HELP nectar_cycle_duration_ms Wall time of the most recent keeper cycle\n")
-	fmt.Fprintf(w, "nectar_cycle_duration_ms %d\n", appMet.cycleMillis.Load())
-	fmt.Fprintf(w, "# HELP nectar_cycle_overruns_total Cycles that ran longer than POLL_INTERVAL\n")
-	fmt.Fprintf(w, "nectar_cycle_overruns_total %d\n", appMet.cycleOverruns.Load())
-	fmt.Fprintf(w, "# HELP nectar_borrowers_tracked Addresses in the event-built borrower index\n")
-	fmt.Fprintf(w, "nectar_borrowers_tracked %d\n", appMet.borrowersTracked.Load())
-	fmt.Fprintf(w, "# HELP nectar_borrowers_with_debt Indexed addresses whose last probe saw liabilities\n")
-	fmt.Fprintf(w, "nectar_borrowers_with_debt %d\n", appMet.borrowersDebtors.Load())
-	fmt.Fprintf(w, "# HELP nectar_discovery_truncated_total Event sweeps that hit a cap and resumed later\n")
-	fmt.Fprintf(w, "nectar_discovery_truncated_total %d\n", appMet.discoveryTruncate.Load())
-	fmt.Fprintf(w, "# HELP nectar_liquidations_total Number of successful auction fills\n")
-	fmt.Fprintf(w, "nectar_liquidations_total %d\n", appMet.liquidationsTotal.Load())
-	fmt.Fprintf(w, "# HELP nectar_pool_senior_assets NectarPool senior tranche assets (USDC, 7 decimals)\n")
-	fmt.Fprintf(w, "nectar_pool_senior_assets %d\n", senior)
-	fmt.Fprintf(w, "# HELP nectar_pool_junior_assets NectarPool junior tranche assets (USDC, 7 decimals)\n")
-	fmt.Fprintf(w, "nectar_pool_junior_assets %d\n", junior)
-	fmt.Fprintf(w, "# HELP nectar_sse_active Active SSE connections\n")
-	fmt.Fprintf(w, "nectar_sse_active %d\n", appMet.sseActive.Load())
 }
 
 // verifySettleAssets checks, at startup and against live chain state, that

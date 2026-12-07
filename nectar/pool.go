@@ -153,6 +153,49 @@ func (p *Pool) Paused() (bool, error) {
 	return b, nil
 }
 
+// CollateralPaused reports whether the circuit breaker for a collateral is
+// tripped. While it is, execute refuses lines on that collateral
+// (CollateralPaused).
+func (p *Pool) CollateralPaused(collateral string) (bool, error) {
+	a, err := soroban.ScvAddress(collateral)
+	if err != nil {
+		return false, err
+	}
+	v, err := p.read("collateral_paused", a)
+	if err != nil {
+		return false, err
+	}
+	b, ok := v.GetB()
+	if !ok {
+		return false, errors.New("collateral_paused: not a bool")
+	}
+	return b, nil
+}
+
+// TokenBalance reads a SEP-41 token balance (e.g. the USDC or native XLM
+// SAC) for holder, in base units.
+func TokenBalance(rpc *soroban.Client, passphrase, token, holder string) (*big.Int, error) {
+	a, err := soroban.ScvAddress(holder)
+	if err != nil {
+		return nil, err
+	}
+	sim, err := rpc.SimulateRead(passphrase, token, "balance", a)
+	if err != nil {
+		return nil, fmt.Errorf("balance: %w", err)
+	}
+	if sim.Error != "" {
+		return nil, fmt.Errorf("balance: %s", sim.Error)
+	}
+	if len(sim.Results) == 0 {
+		return nil, errors.New("balance: empty simulation result")
+	}
+	var v xdr.ScVal
+	if err := xdr.SafeUnmarshalBase64(sim.Results[0].XDR, &v); err != nil {
+		return nil, fmt.Errorf("balance: decode: %w", err)
+	}
+	return i128Big(v)
+}
+
 // I128 reads a no-argument i128 getter (total_assets, junior_total_assets, ...).
 func (p *Pool) I128(fn string) (*big.Int, error) {
 	v, err := p.read(fn)

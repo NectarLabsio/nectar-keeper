@@ -306,3 +306,62 @@ func TestMinProfitFor(t *testing.T) {
 		t.Error("floor is one base unit")
 	}
 }
+
+// The metrics fields: Refusal names the pool error (bounded vocabulary),
+// Submitted marks every sent transaction, FeeStroops comes from the result.
+func TestExecuteLine_ResultMetricsFields(t *testing.T) {
+	t.Run("simulation refusal", func(t *testing.T) {
+		h := newLineHarness()
+		h.simErr = errors.New("HostError: Error(Contract, #18)")
+		h.install(t)
+		res, _ := lineAdapter(t).Execute(nil, mustKPExec(t), mkTask())
+		if res.Refusal != "CollateralPaused" || res.Submitted {
+			t.Fatalf("%+v", res)
+		}
+	})
+	t.Run("preflight refusal", func(t *testing.T) {
+		h := newLineHarness()
+		h.auction = nil
+		h.preErr = errors.New("HostError: Error(Contract, #28)")
+		h.install(t)
+		res, _ := lineAdapter(t).Execute(nil, mustKPExec(t), mkTask())
+		if res.Refusal != "OperatorInactive" || res.Submitted {
+			t.Fatalf("%+v", res)
+		}
+	})
+	t.Run("uncoded refusal", func(t *testing.T) {
+		h := newLineHarness()
+		h.simErr = errors.New("connection reset by peer")
+		h.install(t)
+		res, _ := lineAdapter(t).Execute(nil, mustKPExec(t), mkTask())
+		if res.Refusal != "unknown" {
+			t.Fatalf("%+v", res)
+		}
+	})
+	t.Run("submitted and failed", func(t *testing.T) {
+		h := newLineHarness()
+		h.submitErr = errors.New("HostError: Error(Contract, #29)")
+		h.install(t)
+		res, _ := lineAdapter(t).Execute(nil, mustKPExec(t), mkTask())
+		if !res.Submitted || res.Success || res.Refusal != "" {
+			t.Fatalf("%+v", res)
+		}
+	})
+	t.Run("success carries no refusal", func(t *testing.T) {
+		h := newLineHarness()
+		h.install(t)
+		res, _ := lineAdapter(t).Execute(nil, mustKPExec(t), mkTask())
+		if !res.Submitted || !res.Success || res.Refusal != "" || res.FeeStroops != 0 {
+			t.Fatalf("%+v", res)
+		}
+	})
+	t.Run("not profitable yet is not a refusal", func(t *testing.T) {
+		h := newLineHarness()
+		h.elapsed = 1
+		h.install(t)
+		res, _ := lineAdapter(t).Execute(nil, mustKPExec(t), mkTask())
+		if res.Refusal != "" || res.Submitted {
+			t.Fatalf("%+v", res)
+		}
+	})
+}

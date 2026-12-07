@@ -5,6 +5,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // BlendPoolConfig is one entry of BLEND_POOLS: a pool contract address plus
@@ -71,6 +72,17 @@ type Config struct {
 	FaucetSecret       string
 	FaucetAmount       int64 // stroops per claim (default 1000 USDC)
 	FaucetCooldownSecs int64 // per-address cooldown (default 3600)
+
+	// Health and alerting.
+	HealthStaleAfter    time.Duration // /healthz turns 503 after this long without a successful cycle
+	AlertWebhookURL     string        // empty: alerts are logged, not sent
+	AlertTelegramChatID string
+	AlertCooldown       time.Duration
+	AlertMaxPerHour     int
+	AlertStaleAfter     time.Duration
+	AlertMinXLM         float64
+	AlertExecFailures   int
+	AlertRPCFailures    int
 }
 
 func LoadConfig() Config {
@@ -213,7 +225,42 @@ func LoadConfig() Config {
 	}
 	c.FaucetCooldownSecs = cd
 
+	// Default staleness: six missed cycles, at least two minutes.
+	defStale := 6 * c.PollInterval
+	if defStale < 120 {
+		defStale = 120
+	}
+	c.HealthStaleAfter = time.Duration(envInt("HEALTH_STALE_SECS", defStale, 10, 86400)) * time.Second
+	c.AlertWebhookURL = envOr("ALERT_WEBHOOK_URL", "")
+	c.AlertTelegramChatID = envOr("ALERT_TELEGRAM_CHAT_ID", "")
+	c.AlertCooldown = time.Duration(envInt("ALERT_COOLDOWN_SECS", 1800, 60, 86400)) * time.Second
+	c.AlertMaxPerHour = envInt("ALERT_MAX_PER_HOUR", 20, 1, 1000)
+	c.AlertStaleAfter = time.Duration(envInt("ALERT_STALE_MINUTES", 5, 1, 1440)) * time.Minute
+	c.AlertExecFailures = envInt("ALERT_EXECUTE_FAILURES", 3, 1, 1000)
+	c.AlertRPCFailures = envInt("ALERT_RPC_FAILURES", 5, 1, 1000)
+	minXLM := envOr("ALERT_MIN_XLM", "20")
+	mx, err := strconv.ParseFloat(minXLM, 64)
+	if err != nil || mx < 0 {
+		fmt.Fprintf(os.Stderr, "ALERT_MIN_XLM=%q must be a non-negative number (0 disables)\n", minXLM)
+		os.Exit(1)
+	}
+	c.AlertMinXLM = mx
+
 	return c
+}
+
+// envInt parses an integer variable within [lo, hi], exiting on a bad value.
+func envInt(key string, def, lo, hi int) int {
+	raw := os.Getenv(key)
+	if strings.TrimSpace(raw) == "" {
+		return def
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || n < lo || n > hi {
+		fmt.Fprintf(os.Stderr, "%s=%q must be an integer in [%d,%d]\n", key, raw, lo, hi)
+		os.Exit(1)
+	}
+	return n
 }
 
 // parseBlendPools parses BLEND_POOLS, a comma-separated list of

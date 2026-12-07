@@ -35,6 +35,17 @@ type Result struct {
 	Profit  int64         // profit of the execution, in USDC base units
 	Latency time.Duration // total Execute wall-clock
 	Note    string        // human-readable status (e.g. "already filled")
+
+	// Refusal names why the protocol refused the execution in preflight or
+	// simulation (a NectarPool error name such as "CollateralPaused", or
+	// "unknown"). Empty when nothing was refused. Bounded vocabulary: it is
+	// used as a metrics label.
+	Refusal string
+	// Submitted is true when a transaction for the task was sent. Submitted
+	// with !Success is a failed execution.
+	Submitted bool
+	// FeeStroops is the fee charged for the submitted transaction, when known.
+	FeeStroops int64
 }
 
 // ProtocolAdapter is implemented by every protocol integration.

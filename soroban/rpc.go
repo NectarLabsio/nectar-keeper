@@ -10,12 +10,25 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/stellar/go/xdr"
 )
 
 type Client struct {
 	url  string
 	http *http.Client
 	seq  atomic.Int64
+
+	// Observe, when set, is called after every RPC and Horizon request with
+	// the method name, wall time and error (nil on success). Set it once,
+	// before the client is shared; it must be safe for concurrent use.
+	Observe func(method string, d time.Duration, err error)
+}
+
+func (c *Client) observe(method string, start time.Time, err error) {
+	if c.Observe != nil {
+		c.Observe(method, time.Since(start), err)
+	}
 }
 
 func NewClient(url string) *Client {
@@ -311,7 +324,9 @@ func (c *Client) GetLedgerEntries(keys []string) ([]LedgerEntry, error) {
 	return r.Entries, c.call("getLedgerEntries", params, &r)
 }
 
-func (c *Client) GetAccount(horizonURL, address string) (int64, error) {
+func (c *Client) GetAccount(horizonURL, address string) (seq int64, err error) {
+	start := time.Now()
+	defer func() { c.observe("horizon_account", start, err) }()
 	url := fmt.Sprintf("%s/accounts/%s", horizonURL, address)
 	resp, err := c.http.Get(url)
 	if err != nil {
@@ -324,12 +339,15 @@ func (c *Client) GetAccount(horizonURL, address string) (int64, error) {
 	if err := json.NewDecoder(resp.Body).Decode(&r); err != nil {
 		return 0, err
 	}
-	var seq int64
 	fmt.Sscanf(r.Sequence, "%d", &seq)
 	return seq, nil
 }
 
-func (c *Client) call(method string, params any, out any) error {
+func (c *Client) call(method string, params any, out any) (err error) {
+	if c.Observe != nil {
+		start := time.Now()
+		defer func() { c.Observe(method, time.Since(start), err) }()
+	}
 	id := c.seq.Add(1)
 	body, _ := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
@@ -394,4 +412,35 @@ func rpcErrorMessage(raw json.RawMessage) string {
 		return str
 	}
 	return s
+}
+
+// FeeCharged returns the fee (stroops) recorded in a TransactionResult XDR,
+// as returned by getTransaction's resultXdr. ok is false when it can't be
+// decoded.
+func FeeCharged(resultXDR string) (fee int64, ok bool) {
+	if resultXDR == "" {
+		return 0, false
+	}
+	var r xdr.TransactionResult
+	if err := xdr.SafeUnmarshalBase64(resultXDR, &r); err != nil {
+		return 0, false
+	}
+	return int64(r.FeeCharged), true
+}
+
+// TxFee looks a landed transaction up and returns the fee it was charged, in
+// stroops.
+func (c *Client) TxFee(hash string) (int64, error) {
+	var r TxResult
+	if err := c.call("getTransaction", map[string]string{"hash": hash}, &r); err != nil {
+		return 0, err
+	}
+	if r.Status != "SUCCESS" && r.Status != "FAILED" {
+		return 0, fmt.Errorf("tx %s: status %s", short8(hash), r.Status)
+	}
+	fee, ok := FeeCharged(r.ResultXDR)
+	if !ok {
+		return 0, fmt.Errorf("tx %s: undecodable result", short8(hash))
+	}
+	return fee, nil
 }

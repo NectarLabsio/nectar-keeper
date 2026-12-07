@@ -1,6 +1,7 @@
 package blend
 
 import (
+	"errors"
 	"fmt"
 	"math/big"
 	"time"
@@ -81,10 +82,15 @@ func (a *Adapter) preflight(user string) error {
 		return nil
 	}
 	if n := nectar.ErrorName(err.Error()); n != "" {
-		return fmt.Errorf("pool refuses execution: %s", n)
+		return &poolRefusal{name: n}
 	}
 	return err
 }
+
+// poolRefusal is a preflight refusal that named a NectarPool error.
+type poolRefusal struct{ name string }
+
+func (e *poolRefusal) Error() string { return "pool refuses execution: " + e.name }
 
 // Execute runs one task. User liquidations go through the Nectar line:
 //
@@ -144,7 +150,7 @@ func (a *Adapter) Execute(rpc *soroban.Client, kp *keypair.Full, task adapters.T
 	}
 	if auction == nil {
 		if perr := a.preflight(user); perr != nil {
-			return &adapters.Result{Note: fmt.Sprintf("not opening auction: %v", perr)}, nil
+			return &adapters.Result{Note: fmt.Sprintf("not opening auction: %v", perr), Refusal: refusalName(perr)}, nil
 		}
 		pct, perr := coreFindLiqPct(rpc, a.cfg.Passphrase, a.cfg.PoolAddr, user, td.bidAssets, td.lotAssets)
 		if perr != nil {
@@ -199,14 +205,14 @@ func (a *Adapter) Execute(rpc *soroban.Client, kp *keypair.Full, task adapters.T
 		if why == "" {
 			why = err.Error()
 		}
-		return &adapters.Result{Block: ledger, Note: fmt.Sprintf("execute simulation refused: %s", why)}, nil
+		return &adapters.Result{Block: ledger, Note: fmt.Sprintf("execute simulation refused: %s", why), Refusal: refusalName(err)}, nil
 	}
 	if minProfit := minProfitFor(repay, a.cfg.MinProfit); profit < minProfit {
 		return &adapters.Result{Block: ledger, Note: fmt.Sprintf(
 			"simulated profit %d below minimum %d for a %d draw", profit, minProfit, repay)}, nil
 	}
 
-	res := &adapters.Result{Block: ledger, Drew: repay}
+	res := &adapters.Result{Block: ledger, Drew: repay, Submitted: true}
 	tx, err := submitExec(a.cfg.Pool, kp, line.ID, repay, params)
 	if err != nil {
 		if hash, landed, _ := ambiguity(rpc, err); landed {
@@ -224,11 +230,31 @@ func (a *Adapter) Execute(rpc *soroban.Client, kp *keypair.Full, task adapters.T
 	}
 	res.Success = true
 	res.TxHash = tx.Hash
+	if fee, ok := soroban.FeeCharged(tx.ResultXDR); ok {
+		res.FeeStroops = fee
+	}
 	res.Profit = profit // simulated at submission; the pool books the realized figure
 	res.Latency = time.Since(start)
 	logAuction(fmt.Sprintf("line %d executed: draw %d, profit ~%d, fill %d%%", line.ID, repay, profit, fillPct),
 		a.cfg.PoolAddr, user, int(fillPct), auction.StartBlock)
 	return res, nil
+}
+
+// refusalName maps a preflight/simulation error to a bounded label: the
+// NectarPool error name when the message carries a contract code, else
+// "unknown".
+func refusalName(err error) string {
+	if err == nil {
+		return ""
+	}
+	var pr *poolRefusal
+	if errors.As(err, &pr) {
+		return pr.name
+	}
+	if n := nectar.ErrorName(err.Error()); n != "" {
+		return n
+	}
+	return "unknown"
 }
 
 // lineShapeMismatch explains why an auction can't be filled through the line,
