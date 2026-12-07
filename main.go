@@ -185,16 +185,35 @@ func (s *State) unsubscribe(ch chan string) {
 	}
 }
 
+// version is stamped at build time (-ldflags "-X main.version=...").
+var version = "dev"
+
 func main() {
+	// Subcommands that must not need a full configuration: the container
+	// HEALTHCHECK runs `keeper healthcheck` inside a distroless image that has
+	// no shell, curl or wget.
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "healthcheck":
+			os.Exit(runHealthcheck(envOr("API_PORT", "8080")))
+		case "version", "--version", "-v":
+			fmt.Println(version)
+			return
+		}
+	}
+
 	_ = godotenv.Load()
 	cfg := LoadConfig()
+	initLog(cfg.KeeperName)
 
-	logInfo("parsing keypair", "key_len", len(cfg.SecretKey), "prefix", cfg.SecretKey[:1])
 	kp, err := keypair.ParseFull(cfg.SecretKey)
 	if err != nil {
-		logErr("parse keypair", "err", err, "key_len", len(cfg.SecretKey))
-		return
+		// Never echo the key or any part of it. Exit non-zero so a supervisor
+		// (Docker, Railway ON_FAILURE) sees the failure instead of a clean stop.
+		logErr("KEEPER_SECRET is not a valid Stellar secret seed (S...)", "key_len", len(cfg.SecretKey))
+		os.Exit(1)
 	}
+	logInfo("keeper starting", "version", version)
 
 	rpc := soroban.NewClient(cfg.RpcURL)
 

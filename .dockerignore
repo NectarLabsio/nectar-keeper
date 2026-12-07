@@ -1,0 +1,12 @@
+.git
+.github
+.env
+.env.*
+!.env.example
+*.md
+docs/
+sdk/
+Dockerfile
+.dockerignore
+**/*_test.go
+bench-out/
