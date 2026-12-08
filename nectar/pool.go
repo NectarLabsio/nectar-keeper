@@ -29,17 +29,63 @@ var poolErrors = map[uint32]string{
 	28: "OperatorInactive", 29: "NotProfitable", 31: "BufferBreached",
 }
 
-// ErrorName names a NectarPool contract error code found in an RPC error
-// string, or returns "" when there is none.
-func ErrorName(msg string) string {
+// BlendLiquidationExecutor contract errors
+// (nectar-contracts contracts/blend-liquidation-executor/src/lib.rs).
+var executorErrors = map[uint32]string{
+	1: "InvalidConfig", 2: "InvalidParams", 3: "PoolNotAllowed", 4: "NoRoute",
+	5: "OracleUnavailable", 6: "MathOverflow",
+}
+
+// Executor error codes the keeper acts on.
+const ExecInvalidParams uint32 = 2
+
+// ContractError is a contract error code found in an RPC error string, with
+// the contract that raised it when the simulation's diagnostic events named
+// one (soroban.ErrorWithOrigin's " @C…" tag).
+type ContractError struct {
+	Code   uint32
+	Origin string // "" when unknown
+}
+
+// ParseError extracts the contract error from msg, if any.
+func ParseError(msg string) (ContractError, bool) {
 	code, ok := soroban.ParseContractCode(msg)
+	if !ok {
+		return ContractError{}, false
+	}
+	return ContractError{Code: code, Origin: soroban.ParseErrorOrigin(msg)}, true
+}
+
+// FromExecutor reports whether the error is executorID's code `code`.
+func (e ContractError) FromExecutor(executorID string, code uint32) bool {
+	return e.Code == code && e.Origin != "" && e.Origin == executorID
+}
+
+// ErrorName names the contract error found in an RPC error string, or returns
+// "" when there is none. Codes overlap between contracts, so the name is taken
+// from the table of the contract that raised it: the pool's names bare
+// ("Paused"), the executor's prefixed ("executor:NoRoute"), and any other
+// contract as "C…xxxx#N". With no origin tag (no diagnostic events) the code
+// is read against the pool, the contract the keeper called.
+func ErrorName(msg, poolID, executorID string) string {
+	e, ok := ParseError(msg)
 	if !ok {
 		return ""
 	}
-	if n, ok := poolErrors[code]; ok {
-		return n
+	switch {
+	case e.Origin == "" || e.Origin == poolID:
+		if n, ok := poolErrors[e.Code]; ok {
+			return n
+		}
+		return fmt.Sprintf("#%d", e.Code)
+	case e.Origin == executorID:
+		if n, ok := executorErrors[e.Code]; ok {
+			return "executor:" + n
+		}
+		return fmt.Sprintf("executor:#%d", e.Code)
+	default:
+		return fmt.Sprintf("%s…%s#%d", e.Origin[:4], e.Origin[len(e.Origin)-4:], e.Code)
 	}
-	return fmt.Sprintf("#%d", code)
 }
 
 // Line is the subset of a NectarPool commitment line the keeper acts on.
@@ -128,7 +174,7 @@ func (p *Pool) read(fn string, args ...xdr.ScVal) (xdr.ScVal, error) {
 		return xdr.ScVal{}, fmt.Errorf("%s: %w", fn, err)
 	}
 	if sim.Error != "" {
-		return xdr.ScVal{}, fmt.Errorf("%s: %s", fn, sim.Error)
+		return xdr.ScVal{}, fmt.Errorf("%s: %s", fn, sim.ErrorWithOrigin())
 	}
 	if len(sim.Results) == 0 {
 		return xdr.ScVal{}, fmt.Errorf("%s: empty simulation result", fn)

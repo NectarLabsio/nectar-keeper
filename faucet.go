@@ -16,12 +16,13 @@ import (
 	"github.com/nectarlabsio/nectar-keeper/soroban"
 )
 
-// Faucet pays a fixed amount of the vault's USDC from a pre-funded treasury
-// account to a requesting wallet. This is a PAYMENT, not a mint: the vault
-// settles Circle testnet USDC (SAC over classic USDC:GBBD47IF…), which we
-// cannot issue — the treasury is refilled manually from faucet.circle.com.
-// Capacity is therefore treasuryBalance/amount claims; /api/faucet/info
-// reports the live balance so the UI never promises more than exists.
+// Faucet pays a fixed amount of the configured USDC (USDC_CONTRACT, the SAC
+// over the classic testnet asset USDC:GC4AHXJR…; see docs/OPERATORS.md) from a
+// pre-funded treasury account to a requesting wallet. This is a PAYMENT, not a
+// mint: the faucet key holds no issuer rights, so the treasury is refilled out
+// of band by the issuer. Capacity is therefore treasuryBalance/amount claims;
+// /api/faucet/info reports the live balance so the UI never promises more than
+// exists.
 //
 // OPERATIONAL REQUIREMENT: FAUCET_SECRET MUST be a dedicated account, never
 // the contract admin/deployer key. A public endpoint signing from the admin

@@ -78,16 +78,33 @@ func (a *Adapter) preflight(user string) error {
 	if err == nil {
 		return fmt.Errorf("preflight unexpectedly succeeded")
 	}
-	if code, ok := soroban.ParseContractCode(err.Error()); ok && code == 2 {
+	// #2 counts only when it is the executor's: the pool's own #2 is
+	// InvalidAmount. Without diagnostic events the origin is unknown and the
+	// expired-deadline #2 is the only one this probe can produce.
+	if ce, ok := nectar.ParseError(err.Error()); ok && ce.Code == nectar.ExecInvalidParams &&
+		(ce.Origin == "" || ce.FromExecutor(a.line.Executor, nectar.ExecInvalidParams)) {
 		return nil
 	}
-	if n := nectar.ErrorName(err.Error()); n != "" {
+	if n := a.errorName(err); n != "" {
 		return &poolRefusal{name: n}
 	}
 	return err
 }
 
-// poolRefusal is a preflight refusal that named a NectarPool error.
+// errorName names the contract error in err against the pool and this
+// line's executor (see nectar.ErrorName), or returns "".
+func (a *Adapter) errorName(err error) string {
+	var poolID, execID string
+	if a.cfg.Pool != nil {
+		poolID = a.cfg.Pool.ID
+	}
+	if a.line != nil {
+		execID = a.line.Executor
+	}
+	return nectar.ErrorName(err.Error(), poolID, execID)
+}
+
+// poolRefusal is a preflight refusal that named a contract error.
 type poolRefusal struct{ name string }
 
 func (e *poolRefusal) Error() string { return "pool refuses execution: " + e.name }
@@ -150,7 +167,7 @@ func (a *Adapter) Execute(rpc *soroban.Client, kp *keypair.Full, task adapters.T
 	}
 	if auction == nil {
 		if perr := a.preflight(user); perr != nil {
-			return &adapters.Result{Note: fmt.Sprintf("not opening auction: %v", perr), Refusal: refusalName(perr)}, nil
+			return &adapters.Result{Note: fmt.Sprintf("not opening auction: %v", perr), Refusal: a.refusalName(perr)}, nil
 		}
 		pct, perr := coreFindLiqPct(rpc, a.cfg.Passphrase, a.cfg.PoolAddr, user, td.bidAssets, td.lotAssets)
 		if perr != nil {
@@ -201,11 +218,11 @@ func (a *Adapter) Execute(rpc *soroban.Client, kp *keypair.Full, task adapters.T
 
 	profit, err := simulateExec(a.cfg.Pool, line.ID, kp.Address(), repay, params)
 	if err != nil {
-		why := nectar.ErrorName(err.Error())
+		why := a.errorName(err)
 		if why == "" {
 			why = err.Error()
 		}
-		return &adapters.Result{Block: ledger, Note: fmt.Sprintf("execute simulation refused: %s", why), Refusal: refusalName(err)}, nil
+		return &adapters.Result{Block: ledger, Note: fmt.Sprintf("execute simulation refused: %s", why), Refusal: a.refusalName(err)}, nil
 	}
 	if minProfit := minProfitFor(repay, a.cfg.MinProfit); profit < minProfit {
 		return &adapters.Result{Block: ledger, Note: fmt.Sprintf(
@@ -220,7 +237,7 @@ func (a *Adapter) Execute(rpc *soroban.Client, kp *keypair.Full, task adapters.T
 		} else {
 			res.Drew = 0
 			res.Latency = time.Since(start)
-			why := nectar.ErrorName(err.Error())
+			why := a.errorName(err)
 			if why == "" {
 				why = err.Error()
 			}
@@ -241,9 +258,9 @@ func (a *Adapter) Execute(rpc *soroban.Client, kp *keypair.Full, task adapters.T
 }
 
 // refusalName maps a preflight/simulation error to a bounded label: the
-// NectarPool error name when the message carries a contract code, else
-// "unknown".
-func refusalName(err error) string {
+// contract error name (attributed to the contract that raised it) when the
+// message carries a contract code, else "unknown".
+func (a *Adapter) refusalName(err error) string {
 	if err == nil {
 		return ""
 	}
@@ -251,7 +268,7 @@ func refusalName(err error) string {
 	if errors.As(err, &pr) {
 		return pr.name
 	}
-	if n := nectar.ErrorName(err.Error()); n != "" {
+	if n := a.errorName(err); n != "" {
 		return n
 	}
 	return "unknown"

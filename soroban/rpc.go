@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -41,6 +42,9 @@ type SimulateResult struct {
 	TransactionData string     `json:"transactionData,omitempty"`
 	MinResourceFee  string     `json:"minResourceFee,omitempty"`
 	LatestLedger    int64      `json:"latestLedger"`
+	// Events are the simulation's base64 DiagnosticEvent XDRs; on a failure
+	// they name the contract that raised the error (see ErrorOrigin).
+	Events []string `json:"events,omitempty"`
 }
 
 type SimEntry struct {
@@ -327,19 +331,29 @@ func (c *Client) GetLedgerEntries(keys []string) ([]LedgerEntry, error) {
 func (c *Client) GetAccount(horizonURL, address string) (seq int64, err error) {
 	start := time.Now()
 	defer func() { c.observe("horizon_account", start, err) }()
-	url := fmt.Sprintf("%s/accounts/%s", horizonURL, address)
+	url := fmt.Sprintf("%s/accounts/%s", strings.TrimSuffix(horizonURL, "/"), address)
 	resp, err := c.http.Get(url)
 	if err != nil {
 		return 0, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return 0, fmt.Errorf("horizon: account %s not found — create and fund it first", address)
+	}
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return 0, fmt.Errorf("horizon: get account %s: http %d: %s", address, resp.StatusCode, strings.TrimSpace(string(body)))
+	}
 	var r struct {
 		Sequence string `json:"sequence"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&r); err != nil {
-		return 0, err
+		return 0, fmt.Errorf("horizon: decode account %s: %w", address, err)
 	}
-	fmt.Sscanf(r.Sequence, "%d", &seq)
+	seq, err = strconv.ParseInt(r.Sequence, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("horizon: account %s returned bad sequence %q", address, r.Sequence)
+	}
 	return seq, nil
 }
 

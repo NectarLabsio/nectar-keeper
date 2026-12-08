@@ -108,15 +108,39 @@ func TestParseLine(t *testing.T) {
 }
 
 func TestErrorName(t *testing.T) {
+	const (
+		pool = "CAAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQC526"
+		exec = "CABAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAFNSZ"
+		usdc = "CABQGAYDAMBQGAYDAMBQGAYDAMBQGAYDAMBQGAYDAMBQGAYDAMBQGCK3"
+	)
 	cases := map[string]string{
+		// No origin tag: read against the pool, the contract called.
 		"HostError: Error(Contract, #18)": "CollateralPaused",
 		"HostError: Error(Contract, #29)": "NotProfitable",
 		"HostError: Error(Contract, #77)": "#77",
 		"connection refused":              "",
+		// Issue #9: executor #5/#4 are OracleUnavailable/NoRoute, not the
+		// pool's Paused/MathOverflow.
+		"execute: HostError: Error(Contract, #5) @" + exec:  "executor:OracleUnavailable",
+		"execute: HostError: Error(Contract, #4) @" + exec:  "executor:NoRoute",
+		"execute: HostError: Error(Contract, #9) @" + exec:  "executor:#9",
+		"execute: HostError: Error(Contract, #5) @" + pool:  "Paused",
+		"execute: HostError: Error(Contract, #10) @" + usdc: "CABQ…GCK3#10",
 	}
 	for in, want := range cases {
-		if got := ErrorName(in); got != want {
+		if got := ErrorName(in, pool, exec); got != want {
 			t.Errorf("%q: got %q want %q", in, got, want)
 		}
+	}
+}
+
+func TestContractError_FromExecutor(t *testing.T) {
+	const exec = "CABAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAFNSZ"
+	e, ok := ParseError("HostError: Error(Contract, #2) @" + exec)
+	if !ok || e.Code != 2 || e.Origin != exec || !e.FromExecutor(exec, ExecInvalidParams) {
+		t.Fatalf("%+v %v", e, ok)
+	}
+	if e, _ := ParseError("HostError: Error(Contract, #2)"); e.FromExecutor(exec, ExecInvalidParams) {
+		t.Fatal("unknown origin is not the executor")
 	}
 }

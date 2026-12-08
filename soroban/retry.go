@@ -33,7 +33,9 @@ func isRetryable(err error) bool {
 	if err == nil {
 		return false
 	}
-	s := strings.ToLower(err.Error())
+	// Drop the " @C…" origin tag first: a contract strkey can spell "eof" by
+	// chance.
+	s := strings.ToLower(originRe.ReplaceAllString(err.Error(), ""))
 
 	// Hard "no" — these are deterministic failures; retrying just burns fees.
 	nonRetryable := []string{

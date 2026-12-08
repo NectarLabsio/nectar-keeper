@@ -68,7 +68,7 @@ type Config struct {
 	BadDebtHaircutBps int
 
 	// Testnet USDC faucet (payments from a treasury account; NOT a mint —
-	// Circle USDC is not mintable by us). Empty FaucetSecret disables.
+	// the faucet key holds no issuer rights). Empty FaucetSecret disables.
 	FaucetSecret       string
 	FaucetAmount       int64 // stroops per claim (default 1000 USDC)
 	FaucetCooldownSecs int64 // per-address cooldown (default 3600)

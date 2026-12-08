@@ -27,7 +27,7 @@ func (c *Client) Invoke(horizonURL string, kp *keypair.Full, passphrase, contrac
 		return nil, err
 	}
 	if sim.Error != "" {
-		return nil, fmt.Errorf("%s sim: %s", fn, sim.Error)
+		return nil, fmt.Errorf("%s sim: %s", fn, sim.ErrorWithOrigin())
 	}
 
 	signedXDR, err := assembleAndSign(contractID, fn, args, kp, seq+1, sim, passphrase)
